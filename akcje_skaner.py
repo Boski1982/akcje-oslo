@@ -42,6 +42,17 @@ NEWSWEB = "https://api3.oslo.oslobors.no"
 FORUM = "https://tekinvestor.no"
 SHORTY = "https://ssr.finanstilsynet.no/api/v2/instruments"
 UA = "AkcjeSkaner/3.0 (prywatny, raz dziennie)"
+SUROWCE = [  # symbol Yahoo, nazwa, jednostka, grupa, kategoria spółek, której dotyczy
+    ("BZ=F", "Ropa Brent", "USD za baryłkę", "Surowce", "Ropa i gaz"),
+    ("TTF=F", "Gaz w Europie (TTF)", "EUR za MWh", "Surowce", "Ropa i gaz"),
+    ("ALI=F", "Aluminium", "USD za tonę", "Surowce", "Surowce i chemia"),
+    ("HG=F", "Miedź", "USD za funt", "Surowce", "Surowce i chemia"),
+    ("GC=F", "Złoto", "USD za uncję", "Surowce", "Surowce i chemia"),
+    ("SI=F", "Srebro", "USD za uncję", "Surowce", "Surowce i chemia"),
+    ("USDNOK=X", "Dolar", "NOK", "Waluty", None),
+    ("EURNOK=X", "Euro", "NOK", "Waluty", None),
+    ("OBX.OL", "OBX, 25 najczęściej handlowanych spółek", "pkt", "Giełda w Oslo", None),
+]
 KODY = {"XOSL": "Oslo Børs", "XOAS": "Expand", "MERK": "Growth"}
 _robots = {}
 
@@ -148,6 +159,32 @@ def z_historii(h):
         "dyw": liczba(float(h["Dividends"].sum()) / k * 100, 2) if "Dividends" in h else None,
         "wykres": [[str(d.date()), liczba(v)] for d, v in z.iloc[::-max(1, len(z) // 120)][::-1].items()],
     }
+
+
+def bez_dubli(yahoo):
+    """Yahoo podaje też obligacje (BNB95-PRO) i drugie notowania tych samych spółek (DNBO obok DNB). Pomija je."""
+    znane = rynek.WSZYSTKIE
+    rdzenie = {s.rstrip("O") for s in znane}
+    nazwy = {yahoo[s].get("longName") for s in znane if s in yahoo} - {None}
+
+    def zostaje(s, q):
+        return s in znane or not ("-" in s or (s.endswith("O") and (s.rstrip("O") in rdzenie or q.get("longName") in nazwy)))
+    return {s: q for s, q in yahoo.items() if zostaje(s, q)}
+
+
+def surowce(bledy):
+    """Kursy surowców, walut i indeksu. Czego Yahoo nie poda, tego strona nie pokazuje."""
+    import yfinance as yf
+    wynik = []
+    for sym, nazwa, jednostka, grupa, kategoria in SUROWCE:
+        try:
+            h = z_historii(yf.Ticker(sym).history(period="1y", auto_adjust=False).dropna(subset=["Close"]))
+            wynik.append({"sym": sym, "nazwa": nazwa, "jednostka": jednostka, "grupa": grupa, "kategoria": kategoria,
+                          **{k: h[k] for k in ("kurs", "data", "d1", "m1", "m6", "wykres")}})
+        except Exception:
+            bledy.append(f"Brak kursu: {nazwa}")
+        time.sleep(PRZERWA / 2)
+    return wynik
 
 
 def fundamenty(symbole, pamiec, bledy):
@@ -453,7 +490,7 @@ def main():
 
     print("Lista spółek z Yahoo...", flush=True)
     try:
-        yahoo = lista_yahoo()
+        yahoo = bez_dubli(lista_yahoo())
     except Exception as ex:
         yahoo = {}
         bledy.append(f"Lista wskaźników Yahoo: {ex}")
@@ -495,6 +532,9 @@ def main():
     if len(hist) < 50:
         raise SystemExit(f"Yahoo zwróciło tylko {len(hist)} spółek. Poprzedni raport zostaje bez zmian.")
 
+    print("Surowce i waluty...", flush=True)
+    towary = surowce(bledy)
+
     print("Dane finansowe i cele analityków, to potrwa kilka minut...", flush=True)
     kolej = sorted(hist, key=lambda s: (s not in moje, -(yahoo.get(s, {}).get("marketCap") or 0)))
     cele = fundamenty(kolej, wczytaj("fundamenty.json", {}), bledy)
@@ -506,7 +546,7 @@ def main():
     for t in ins:
         if t["rodzaj"] == "kupno":
             kupno.setdefault(t["sym"], []).append(t)
-    spolki, wykresy = [], {}
+    spolki, wykresy = [], {x["sym"]: x.pop("wykres") for x in towary}
     for s in symbole:
         if s not in hist:
             continue
@@ -553,7 +593,7 @@ def main():
     if brak:
         bledy.append(f"Brak kursu w Yahoo ({len(brak)}): " + ", ".join(brak))
     zapisz(WWW / "wykresy.json", wykresy)
-    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "insiderzy": ins,
+    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "insiderzy": ins,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
