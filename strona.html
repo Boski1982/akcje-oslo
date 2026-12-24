@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>Akcje Oslo</title>
+<style>
+:root{--tlo:#f6f8f8;--karta:#fff;--tekst:#14232b;--cichy:#52626b;--linia:#d8e0e3;--akcent:#0b5d73;--akcent-t:#fff;--wiersz:#edf3f4;--plus:#0a6b3d;--minus:#a92f2f;--seria:#2a78d6;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--tlo:#10191d;--karta:#17242a;--tekst:#e8eff1;--cichy:#a5b5bc;--linia:#2d3e46;--akcent:#7cc4d8;--akcent-t:#0d1a1f;--wiersz:#1f3038;--plus:#6fd39c;--minus:#ff9a92;--seria:#3987e5;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--tlo);color:var(--tekst);font:16px/1.45 system-ui,"Segoe UI",sans-serif}
+main,header{max-width:1360px;margin:auto;padding:0 20px}header{padding-top:24px}h1{font-size:28px;margin:0}h2{font-size:20px;margin:32px 0 8px}
+p{margin:6px 0;max-width:75ch}.cichy,small{color:var(--cichy)}small{font-size:13px}
+.staty{display:flex;flex-wrap:wrap;gap:12px 40px;margin:18px 0;padding:0}.staty div{min-width:120px}.staty dt{color:var(--cichy);font-size:14px}.staty dd{margin:0;font-size:24px;font-weight:650}
+nav{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--linia);margin-top:12px}
+nav button{border:0;background:none;color:var(--cichy);font:inherit;padding:12px 14px;white-space:nowrap;border-bottom:3px solid transparent;cursor:pointer}
+nav button[aria-selected=true]{color:var(--tekst);font-weight:650;border-color:var(--akcent)}
+.filtry{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end;margin:14px 0}.filtry label{font-size:14px;color:var(--cichy)}
+.filtry input[type=search],.filtry select{display:block;font:inherit;padding:9px 10px;border:1px solid var(--linia);border-radius:6px;background:var(--karta);color:var(--tekst);min-width:150px}
+.filtry .chk{display:flex;gap:8px;align-items:center;min-height:42px;color:var(--tekst)}
+.tab{overflow-x:auto;background:var(--karta);border:1px solid var(--linia);border-radius:8px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--linia);white-space:nowrap}
+th:first-child,td:first-child,.l{text-align:left}th{padding:0;font-size:14px}th button{font:inherit;font-weight:600;background:none;border:0;color:var(--cichy);padding:10px 12px;width:100%;text-align:inherit;cursor:pointer}th span{display:block;padding:10px 12px;color:var(--cichy)}
+tbody tr:last-child td{border-bottom:0}tbody tr:hover{background:var(--wiersz)}
+.sp{font:inherit;color:var(--akcent);font-weight:650;background:none;border:0;padding:0;cursor:pointer;text-align:left}.sp small{display:block;font-weight:400;max-width:210px;overflow:hidden;text-overflow:ellipsis}
+.plus{color:var(--plus)}.minus{color:var(--minus)}.oc{font-weight:700;font-size:18px}.zaw{white-space:normal;min-width:280px;max-width:520px;text-align:left}
+a{color:var(--akcent)}:focus-visible{outline:3px solid var(--akcent);outline-offset:2px}
+dialog{border:1px solid var(--linia);border-radius:10px;background:var(--karta);color:var(--tekst);width:min(760px,94vw);max-height:90vh;padding:22px}dialog::backdrop{background:#0008}
+.gora{display:flex;justify-content:space-between;gap:16px;align-items:start}.gora h2{margin:0}.zamk{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:var(--akcent);color:var(--akcent-t);cursor:pointer}
+.fakty{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 20px;margin:16px 0}.fakty dt{color:var(--cichy);font-size:13px}.fakty dd{margin:0;font-weight:600}
+svg{display:block;width:100%;height:auto;touch-action:none}svg text{fill:var(--cichy);font-size:12px}footer{padding:28px 0 48px}
+[hidden]{display:none!important}#wejscie{max-width:360px;margin:14vh auto;padding:0 20px;display:grid;gap:12px}#haslo{font:inherit;padding:11px;border:1px solid var(--linia);border-radius:6px;background:var(--karta);color:var(--tekst);width:100%}#wejscie .chk{display:flex;gap:8px;align-items:center}#blad{color:var(--minus);min-height:1.5em}#wyjdz{font:inherit;font-size:14px;background:none;border:0;color:var(--akcent);text-decoration:underline;padding:0;cursor:pointer}
+</style></head><body>
+<form id="wejscie" hidden><h1>Strona prywatna</h1><input type="text" name="username" autocomplete="username" value="raport" hidden><label for="haslo">Hasło</label><input type="password" id="haslo" autocomplete="current-password" required><label class="chk"><input type="checkbox" id="pamietaj"> Zapamiętaj na tym urządzeniu</label><button class="zamk" id="otworz">Otwórz</button><p id="blad" role="alert"></p></form>
+<header hidden><h1>Akcje Oslo</h1><p class="cichy" id="czas">Wczytuję dane…</p><dl class="staty" id="staty"></dl><nav role="tablist" id="nav"></nav></header>
+<main hidden><p id="opis"></p><div class="filtry" id="filtry"></div><div id="tresc"></div>
+<footer><h2>Jak powstaje ocena</h2><p id="metoda"></p><p>Wysoka ocena to powód, żeby sprawdzić spółkę, a nie sygnał kupna. „Nie wiem” oznacza brak danych. ASK jest wskazówką na podstawie rynku i kraju spółki, ostatecznie decyduje Nordnet.</p><div id="bledy"></div><p><button id="wyjdz">Zapomnij hasło na tym urządzeniu</button></p></footer></main>
+<dialog id="okno" aria-labelledby="okno-t"></dialog>
+<script>
+const $=id=>document.getElementById(id),NW="https://newsweb.oslobors.no/message/";
+const e=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const nf=(x,m=1)=>x==null?"nie wiem":x.toLocaleString("pl-PL",{minimumFractionDigits:m,maximumFractionDigits:m});
+const kr=x=>x==null?"nie wiem":nf(x,x<10?3:2)+" kr",pr=x=>x==null?"nie wiem":nf(x)+"%";
+const zm=x=>x==null?"nie wiem":`<span class="${x>0?"plus":x<0?"minus":""}">${x>0?"+":""}${nf(x)}%</span>`;
+const duze=x=>x==null?"nie wiem":x>=1e9?nf(x/1e9)+" mld kr":nf(x/1e6)+" mln kr";
+const CZ={jakosc:"Jakość",wycena:"Wycena",trend:"Trend",dywidenda:"Dywidenda",cel:"Cel analityków",rewizja:"Zmiana celu"};
+let D,W,karta="ranking",sort=null;
+const K={ocena:["Ocena",d=>d.ocena==null?"–":`<span class="oc">${d.ocena}</span>`],kurs:["Kurs",d=>kr(d.kurs)],d1:["1 dzień",d=>zm(d.d1)],m1:["1 mies.",d=>zm(d.m1)],m6:["6 mies.",d=>zm(d.m6)],
+cel:["Do celu",d=>zm(d.cel)],analitycy:["Analitycy",d=>d.analitycy??"nie wiem"],srednia:["Rekomendacja",d=>rek(d)],pe:["P/E",d=>d.strata?"strata":nf(d.pe)],ev:["EV/EBITDA",d=>nf(d.ev)],fcf:["Wolna gotówka",d=>pr(d.fcf)],dlug:["Dług / EBITDA",d=>d.dlug==99?"brak zysku":nf(d.dlug)],roe:["ROE",d=>pr(d.roe)],short:["Shorty",d=>sh(d),0,d=>d.short?.teraz],raport:["Raport",d=>e(d.raport||"nie wiem"),1],udzial:["Udział",d=>d.udzial==null?"nie podano":pr(d.udzial)],uwagi:["Uwagi",d=>uw(d).map(e).join("<br>")||"–",1,d=>uw(d).length||null],dyw:["Dywidenda 12 mies.",d=>pr(d.dyw)],
+rsi:["RSI",d=>d.rsi==null?"nie wiem":nf(d.rsi,0)],insider_kupno:["Zakupy insiderów",d=>d.insider_kupno||"–"],obrot:["Obrót dzienny",d=>duze(d.obrot)],rynek:["Rynek",d=>e(d.rynek),1],ask:["ASK",d=>e(d.ask),1]};
+const rek=d=>d.srednia==null?"nie wiem":(d.srednia<=1.5?"mocne kupuj":d.srednia<=2.5?"kupuj":d.srednia<=3.5?"trzymaj":"sprzedaj");
+const sh=d=>!d.short?"nie wiem":d.short.teraz?pr(d.short.teraz)+(d.short.zmiana?` <small>${d.short.zmiana>0?"+":""}${nf(d.short.zmiana)} pkt</small>`:""):"brak";
+const blisko=d=>d.raport&&(new Date(d.raport)-Date.now())/864e5<=7;
+const uw=d=>[d.emisja&&"Nowe akcje "+d.emisja.data,d.short&&d.short.teraz>=2&&"Duże shorty",d.short&&d.short.zmiana>=.5&&"Shorty rosną",d.dlug>=4&&(d.dlug==99?"Dług bez zysku EBITDA":"Wysoki dług"),d.dyw>10&&"Dywidenda może nie być trwała",blisko(d)&&"Raport "+d.raport].filter(Boolean);
+const kup=d=>d.srednia!=null&&d.srednia<=1.5&&d.analitycy>=D.min_analitykow;
+const Z={
+ranking:["Ranking","Najwyższa ocena wśród spółek z płynnym handlem. Kolumna Uwagi pokazuje, co sprawdzić przed zakupem.",d=>d.ocena!=null&&d.plynna,"ocena",["ocena","kurs","pe","ev","dlug","dyw","m6","cel","uwagi","ask"]],
+kupuj:["Mocne kupuj","Analitycy zalecają mocne kupno. Sortowane według potencjału do średniego celu.",d=>kup(d),"cel",["ocena","kurs","cel","analitycy","pe","ev","dlug","m6","uwagi","ask"]],
+insiderzy:["Insiderzy","","","",[]],
+dywidendy:["Dywidendy","Dywidenda od 4% do 25%, płynny handel. Sprawdź, czy wypłata nie była jednorazowa.",d=>d.dyw>=4&&d.dyw<=25&&d.plynna,"dyw",["ocena","kurs","dyw","fcf","pe","dlug","m6","uwagi","ask"]],
+growth:["Growth i ASK","Od 1.01.2027 spółki z Euronext Growth zarejestrowane w EOG mogą być na ASK. Przeniesienie posiadanych akcji liczy się jako sprzedaż, więc zysk może być opodatkowany.",d=>d.rynek=="Growth","ocena",["ocena","kurs","m1","m6","cel","analitycy","insider_kupno","obrot","ask"]],
+ostrzezenia:["Ostrzeżenia","Nowe akcje, krótkie pozycje, wysoki dług i zbliżające się raporty.",d=>uw(d).length&&d.plynna,"uwagi",["uwagi","ocena","kurs","m1","short","dlug","raport"]],
+moje:["Moje akcje","Liczbę akcji wpisujesz na GitHubie w sekrecie MOJE_AKCJE. Strona pokazuje tylko procenty.",d=>d.moja,"udzial",["udzial","ocena","kurs","d1","m1","m6","cel","pe","dlug","dyw","uwagi","raport","ask"]],
+wszystkie:["Wszystkie","Oslo Børs, Euronext Expand i Euronext Growth.",d=>1,"ocena",["ocena","kurs","d1","m1","m6","cel","pe","ev","fcf","dlug","roe","dyw","short","rsi","obrot","rynek","ask"]],
+statystyki:["Statystyki","","","",[]]};
+function tabela(lista,kol,klucz,mal){
+ const g=K[klucz]?.[3]||(d=>d[klucz]),tekst=K[klucz]?.[2]&&!K[klucz]?.[3];lista=[...lista].sort((a,b)=>{const x=g(a),y=g(b);if(x==null||y==null)return (x==null)-(y==null);const r=tekst?String(x).localeCompare(y,"pl"):x-y;return mal?-r:r});
+ if(!lista.length)return `<p>Brak spółek spełniających te warunki.</p>`;
+ return `<div class="tab"><table><thead><tr><th><span>Spółka</span></th>${kol.map(k=>`<th class="${K[k][2]?"l":""}" aria-sort="${k==klucz?(mal?"descending":"ascending"):"none"}"><button data-s="${k}">${K[k][0]}${k==klucz?(mal?" ↓":" ↑"):""}</button></th>`).join("")}</tr></thead><tbody>${lista.map(d=>`<tr><td><button class="sp" data-o="${e(d.sym)}">${e(d.sym)}<small>${e(d.nazwa)}${d.plynna?"":" · mała płynność"}${d.swieza?"":" · stary kurs"}</small></button></td>${kol.map(k=>`<td class="${K[k][2]?"l":""}">${K[k][1](d)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`}
+function insiderzy(){
+ const f=$("f-r").value,s=$("f-q").value.toLowerCase();
+ const l=D.insiderzy.filter(t=>(!f||t.rodzaj==f)&&(!s||(t.sym+t.spolka).toLowerCase().includes(s)));
+ return l.length?`<div class="tab"><table><thead><tr><th><span>Spółka</span></th><th><span>Data</span></th><th class="l"><span>Rodzaj</span></th><th><span>Akcje</span></th><th><span>Wartość</span></th><th class="l"><span>Komunikat</span></th></tr></thead><tbody>${l.map(t=>`<tr><td><button class="sp" data-o="${e(t.sym)}">${e(t.sym)}<small>${e(t.spolka)}</small></button></td><td>${e(t.data)}</td><td class="l">${e(t.rodzaj)}</td><td>${t.ilosc==null?"nie wiem":nf(t.ilosc,0)}</td><td>${t.wartosc==null?"nie wiem":duze(t.wartosc)}</td><td class="zaw">${e(t.tekst.slice(0,170))}${t.tekst.length>170?"…":""} <a href="${NW}${encodeURIComponent(t.id)}" target="_blank" rel="noopener">Otwórz</a></td></tr>`).join("")}</tbody></table></div>`:"<p>Brak komunikatów spełniających te warunki.</p>"}
+function statystyki(){
+ const a=D.spolki.filter(d=>d.swieza),top=(k,m)=>[...a].filter(d=>d[k]!=null&&d.plynna).sort((x,y)=>m?y[k]-x[k]:x[k]-y[k]).slice(0,8);
+ const r=["Oslo Børs","Expand","Growth"].map(n=>{const g=a.filter(d=>d.rynek==n),md=k=>{const v=g.map(d=>d[k]).filter(x=>x!=null).sort((x,y)=>x-y);return v.length?v[v.length>>1]:null};return `<tr><td>${n}</td><td>${g.length}</td><td>${zm(md("m1"))}</td><td>${zm(md("m6"))}</td><td>${g.filter(d=>d.sr200>0).length}</td><td>${g.filter(kup).length}</td></tr>`}).join("");
+ const t=D.sprawdzian.map(x=>`<tr><td>${e(x.od)}</td><td>${zm(x.nowy)}</td><td>${zm(x.stary)}</td><td>${zm(x.rynek)}</td><td class="zaw">${e(x.spolki.join(", ")||"nie wiem")}</td></tr>`).join("");
+ return `<h2>Czy ranking działa?</h2><p>Średni wynik 10 najwyżej ocenionych spółek z danego dnia na tle mediany płynnych spółek. Bez dywidend i prowizji, więc prawdziwy wynik z częstego handlu byłby gorszy.</p>${t?`<div class="tab"><table><thead><tr><th><span>Ranking z dnia</span></th><th><span>Nowy system</span></th><th><span>Stary system</span></th><th><span>Rynek</span></th><th class="l"><span>Spółki</span></th></tr></thead><tbody>${t}</tbody></table></div>`:"<p>Pierwszy wynik pojawi się po tygodniu zbierania danych.</p>"}
+ <h2>Rynki</h2><div class="tab"><table><thead><tr><th><span>Rynek</span></th><th><span>Spółki</span></th><th><span>Mediana 1 mies.</span></th><th><span>Mediana 6 mies.</span></th><th><span>Powyżej średniej 200 dni</span></th><th><span>Mocne kupuj</span></th></tr></thead><tbody>${r}</tbody></table></div>
+ <h2>Największe wzrosty w miesiącu</h2>${tabela(top("m1",1),["kurs","m1","m6","obrot","rynek"],"m1",1)}<h2>Największe spadki w miesiącu</h2>${tabela(top("m1",0),["kurs","m1","m6","obrot","rynek"],"m1",0)}`}
+function filtry(){
+ const q=`<label>Szukaj<input type="search" id="f-q" placeholder="Nazwa lub symbol"></label>`;
+ $("filtry").innerHTML=karta=="statystyki"||karta=="moje"?"":karta=="insiderzy"?q+`<label>Rodzaj<select id="f-r"><option value="kupno">Kupno</option><option value="sprzedaż">Sprzedaż</option><option value="program">Programy, emisje i przesunięcia</option><option value="nieustalone">Nieustalone</option><option value="">Wszystkie</option></select></label>`:
+ q+(karta=="growth"?"":`<label>Rynek<select id="f-m"><option value="">Wszystkie</option><option>Oslo Børs</option><option>Expand</option><option>Growth</option></select></label>`)+`<label class="chk"><input type="checkbox" id="f-a"> Tylko na ASK</label><label class="chk"><input type="checkbox" id="f-c"> Bez ropy i statków</label>`+(karta=="kupuj"||karta=="wszystkie"||karta=="growth"?`<label class="chk"><input type="checkbox" id="f-p"> Tylko płynne</label>`:"");
+ $("filtry").querySelectorAll("input,select").forEach(x=>x.addEventListener("input",rysuj))}
+function rysuj(){
+ const z=Z[karta];$("opis").textContent=karta=="insiderzy"?`Komunikaty z NewsWeb z ostatnich ${D.dni} dni. Rodzaj rozpoznaje program, więc przed decyzją otwórz komunikat.`:z[1];
+ if(karta=="insiderzy")return $("tresc").innerHTML=insiderzy();if(karta=="statystyki")return $("tresc").innerHTML=statystyki();
+ const q=($("f-q")?.value||"").toLowerCase(),m=$("f-m")?.value,a=$("f-a")?.checked,p=$("f-p")?.checked;
+ const l=D.spolki.filter(d=>z[2](d)&&(karta=="wszystkie"||karta=="moje"||d.swieza)&&(!q||(d.sym+" "+d.nazwa).toLowerCase().includes(q))&&(!m||d.rynek==m)&&(!a||d.ask=="tak"||d.ask.startsWith("od"))&&(!p||d.plynna)&&(!$("f-c")?.checked||d.cykl===false));
+ const s=sort||[z[3],true];$("tresc").innerHTML=`<p class="cichy">Spółki: ${l.length}</p>`+tabela(l,z[4],s[0],s[1])}
+function idz(k){karta=k;sort=null;$("nav").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected",b.dataset.k==k));history.replaceState(null,"","#"+k);filtry();rysuj()}
+function wykres(p){
+ if(!p||p.length<2)return"<p>Brak wykresu.</p>";const w=700,h=240,L=8,R=62,T=14,B=26,v=p.map(x=>x[1]),mi=Math.min(...v),ma=Math.max(...v),r=ma-mi||1,X=i=>L+i/(p.length-1)*(w-L-R),Y=y=>T+(ma-y)/r*(h-T-B);
+ return `<svg id="wyk" viewBox="0 0 ${w} ${h}" role="img" aria-label="Kurs z ostatniego roku, od ${nf(mi,2)} do ${nf(ma,2)} kr">${[ma,(ma+mi)/2,mi].map(y=>`<line x1="${L}" x2="${w-R}" y1="${Y(y)}" y2="${Y(y)}" stroke="var(--linia)"/><text x="${w-R+8}" y="${Y(y)+4}">${nf(y,y<10?2:1)}</text>`).join("")}<polyline fill="none" stroke="var(--seria)" stroke-width="2" stroke-linejoin="round" points="${v.map((y,i)=>X(i).toFixed(1)+","+Y(y).toFixed(1)).join(" ")}"/><text x="${L}" y="${h-6}">${e(p[0][0])}</text><text x="${w-R}" y="${h-6}" text-anchor="end">${e(p.at(-1)[0])}</text><g id="kur" visibility="hidden"><line y1="${T}" y2="${h-B}" stroke="var(--cichy)"/><circle r="5" fill="var(--seria)" stroke="var(--karta)" stroke-width="2"/></g></svg><p class="cichy" id="odcz" aria-live="polite">Przesuń po wykresie, aby odczytać kurs.</p>`}
+function okno(s){
+ const d=D.spolki.find(x=>x.sym==s);if(!d)return;const p=W[s],t=D.insiderzy.filter(x=>x.sym==s);
+ const f=[["Kurs",kr(d.kurs)+` <small>${e(d.data)}</small>`],["Ocena",d.ocena==null?"za mało danych":`${d.ocena} <small>z ${d.pokrycie}% danych</small>`],["Rekomendacja",rek(d)+(d.analitycy?` <small>${d.analitycy} analityków</small>`:"")],["Średni cel",d.cel_kr==null?"nie wiem":kr(d.cel_kr)+" "+zm(d.cel)],["Zakres celów",d.cel_min==null?"nie wiem":kr(d.cel_min)+" – "+kr(d.cel_max)],["P/E",K.pe[1](d)],["Dywidenda 12 mies.",pr(d.dyw)],["Kurs wobec średniej 200 dni",zm(d.sr200)],["RSI",K.rsi[1](d)],["EV/EBITDA",nf(d.ev)],["Dług netto / EBITDA",K.dlug[1](d)],["Wolna gotówka do wartości",pr(d.fcf)],["ROE",pr(d.roe)],["Zmiana celu od 30–90 dni",zm(d.rewizja)],["Krótkie pozycje",sh(d)],["Następny raport wg Yahoo",e(d.raport||"nie wiem")],["Kapitalizacja",duze(d.kap)],["Obrót dzienny",duze(d.obrot)],["Rynek",e(d.rynek)],["ASK",e(d.ask)],["Branża",e(d.branza||"nie wiem")]];
+ $("okno").innerHTML=`<div class="gora"><h2 id="okno-t">${e(d.nazwa)} (${e(d.sym)})</h2><button class="zamk" autofocus>Zamknij</button></div>${wykres(p)}<dl class="fakty">${f.map(x=>`<div><dt>${x[0]}</dt><dd>${x[1]}</dd></div>`).join("")}</dl><h2>Z czego wynika ocena</h2><dl class="fakty">${Object.entries(D.wagi).map(([k,w])=>`<div><dt>${CZ[k]} (waga ${w})</dt><dd>${d.czesci[k]==null?"nie wiem":d.czesci[k]+" / 100"}</dd></div>`).join("")}<div><dt>Insiderzy i shorty</dt><dd>${nf(Math.max(-5,Math.min(5,d.pkt_insider+d.pkt_short)))} pkt</dd></div><div><dt>Stary system</dt><dd>${d.stara??"za mało danych"}</dd></div></dl>${uw(d).length?`<h2>Uwagi</h2><ul>${uw(d).map(x=>`<li>${e(x)}</li>`).join("")}</ul>`:""}${d.emisja?`<p>Nowe akcje: <a href="${NW}${encodeURIComponent(d.emisja.id)}" target="_blank" rel="noopener">${e(d.emisja.tytul)}</a></p>`:""}${d.short?.kto.length?`<p>Shortują: ${d.short.kto.map(x=>e(x[0])+" "+pr(x[1])).join(", ")}</p>`:""}${t.length?`<h2>Transakcje insiderów</h2><ul>${t.slice(0,8).map(x=>`<li>${e(x.data)}, ${e(x.rodzaj)}${x.wartosc?", "+duze(x.wartosc):""}: <a href="${NW}${encodeURIComponent(x.id)}" target="_blank" rel="noopener">komunikat</a></li>`).join("")}</ul>`:""}<p><a href="https://www.tradingview.com/symbols/OSL-${encodeURIComponent(s)}/" target="_blank" rel="noopener">Otwórz w TradingView</a>${d.forum?` · <a href="https://tekinvestor.no/t/${encodeURIComponent(d.forum.id)}" target="_blank" rel="noopener">Forum${d.forum.nowe!=null?`: ${d.forum.nowe} nowych postów`:""}</a>`:""}</p>`;
+ $("okno").querySelector(".zamk").onclick=()=>$("okno").close();$("okno").showModal();
+ const g=$("wyk");if(g){const v=p.map(x=>x[1]),mi=Math.min(...v),ma=Math.max(...v),r=ma-mi||1;g.onpointermove=ev=>{const b=g.getBoundingClientRect(),i=Math.max(0,Math.min(p.length-1,Math.round(((ev.clientX-b.left)/b.width*700-8)/630*(p.length-1)))),x=8+i/(p.length-1)*630,k=$("kur");k.setAttribute("visibility","visible");k.children[0].setAttribute("x1",x);k.children[0].setAttribute("x2",x);k.children[1].setAttribute("cx",x);k.children[1].setAttribute("cy",14+(ma-v[i])/r*200);$("odcz").textContent=`${p[i][0]}: ${kr(v[i])}`}}}
+document.addEventListener("click",ev=>{const o=ev.target.closest("[data-o]"),s=ev.target.closest("[data-s]"),k=ev.target.closest("[data-k]");if(o)okno(o.dataset.o);else if(s&&karta!="statystyki"){const z=sort||[Z[karta][3],true];sort=[s.dataset.s,z[0]==s.dataset.s?!z[1]:!K[s.dataset.s][2]];rysuj()}else if(k)idz(k.dataset.k)});
+$("okno").addEventListener("click",ev=>{if(ev.target==$("okno"))$("okno").close()});
+const SZYFR=false,ITER=600000;
+const baza=(tryb,f)=>new Promise((ok,zle)=>{const o=indexedDB.open("raport",1);o.onupgradeneeded=()=>o.result.createObjectStore("k");o.onerror=()=>zle(o.error);o.onsuccess=()=>{const t=o.result.transaction("k",tryb),q=f(t.objectStore("k"));t.oncomplete=()=>{o.result.close();ok(q.result)};t.onerror=()=>zle(t.error)}});
+const klucz=async(haslo,sol)=>crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt:sol,iterations:ITER},await crypto.subtle.importKey("raw",new TextEncoder().encode(haslo.trim()),"PBKDF2",false,["deriveKey"]),{name:"AES-GCM",length:256},false,["decrypt"]);
+async function odszyfruj(b,k){const t=await crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(16,28),additionalData:new TextEncoder().encode("raport")},k,b.slice(28));return JSON.parse(await new Response(new Blob([t]).stream().pipeThrough(new DecompressionStream("gzip"))).text())}
+(async()=>{
+ if(!SZYFR){try{[D,W]=await Promise.all(["dane.json","wykresy.json"].map(async u=>{const r=await fetch(u,{cache:"no-store"});if(!r.ok)throw 0;return r.json()}))}catch{document.querySelector("header").hidden=false;return $("czas").textContent="Nie ma jeszcze danych."}return pokaz()}
+ document.title="Strona prywatna";$("wejscie").hidden=false;let b;
+ try{const r=await fetch("dane.bin",{cache:"no-store"});if(!r.ok)throw 0;b=new Uint8Array(await r.arrayBuffer())}catch{return $("blad").textContent="Nie mogę pobrać raportu. Sprawdź internet i odśwież stronę."}
+ const gotowe=x=>{D=x.dane;W=x.wykresy;$("wejscie").remove();pokaz()};
+ try{const k=await baza("readonly",s=>s.get("klucz"));if(k)return gotowe(await odszyfruj(b,k))}catch{}
+ $("wejscie").onsubmit=async ev=>{ev.preventDefault();const p=$("otworz");p.disabled=true;$("blad").textContent="Otwieram…";let k,x;
+  try{k=await klucz($("haslo").value,b.slice(0,16));x=await odszyfruj(b,k)}catch(z){$("blad").textContent=z?.name=="OperationError"?"Złe hasło. Spróbuj jeszcze raz.":"Ta przeglądarka nie potrafi otworzyć raportu. Zaktualizuj ją.";p.disabled=false;return}
+  if($("pamietaj").checked)try{await baza("readwrite",s=>s.put(k,"klucz"))}catch{}
+  gotowe(x)};
+ $("haslo").focus()})();
+$("wyjdz").onclick=async()=>{try{await baza("readwrite",s=>s.delete("klucz"))}catch{}location.reload()};
+function pokaz(){document.title="Akcje Oslo";document.querySelector("header").hidden=document.querySelector("main").hidden=false;$("wyjdz").hidden=!SZYFR;
+ const a=D.spolki.filter(d=>d.swieza),wiek=(Date.now()-new Date(D.czas))/864e5;
+ $("czas").textContent="Dane z "+new Date(D.czas).toLocaleString("pl-PL",{dateStyle:"long",timeStyle:"short"})+(wiek>4?". Uwaga: skan nie działa od kilku dni.":"");
+ $("staty").innerHTML=[["Spółki",D.spolki.length],["Wzrosty ostatniego dnia",a.filter(d=>d.d1>0).length],["Spadki ostatniego dnia",a.filter(d=>d.d1<0).length],["Mocne kupuj",a.filter(kup).length],["Zakupy insiderów",D.insiderzy.filter(t=>t.rodzaj=="kupno").length]].map(x=>`<div><dt>${x[0]}</dt><dd>${x[1]}</dd></div>`).join("");
+ $("metoda").textContent=`Wagi: ${Object.entries(D.wagi).map(([k,w])=>CZ[k].toLowerCase()+" "+w).join(", ")}. Jakość to ROE, dług i wolna gotówka. Wycena to P/E, EV/EBITDA i wolna gotówka. Świeże zakupy insiderów i krótkie pozycje zmieniają wynik najwyżej o 5 punktów. Dywidenda powyżej 10% traci punkty. Zysk na szczycie cyklu może zawyżać ocenę spółek z ropy i statków, dlatego jest filtr. Forum nie wpływa na ocenę.`;
+ if(D.bledy.length)$("bledy").innerHTML="<h2>Czego nie udało się pobrać</h2><ul>"+D.bledy.map(b=>`<li>${e(b)}</li>`).join("")+"</ul>";
+ $("nav").innerHTML=Object.entries(Z).filter(([k])=>Z[k]&&(k!="moje"||D.spolki.some(d=>d.moja))).map(([k,z])=>`<button role="tab" data-k="${k}">${z[0]}</button>`).join("");const h=location.hash.slice(1);idz(Z[h]&&document.querySelector(`[data-k=${h}]`)?h:"ranking")}
+</script></body></html>
