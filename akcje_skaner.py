@@ -493,7 +493,7 @@ def komunikaty_o_debiutach(bledy, nauczone):
         klucz = z["sym"] or symbol_nazwy.get(skrot_nazwy(z["nazwa"])) or skrot_nazwy(z["nazwa"])
         spolki.setdefault(klucz, []).append(z)
         if z["sym"] and z["etap"] in ("Zgoda giełdy", "Pierwszy dzień"):
-            if z["data"] >= str(do - timedelta(days=60)):
+            if z["data"] >= str(do - timedelta(days=60)) and not z["przenosiny"]:
                 POTWIERDZONE.add(z["sym"])
             if z["rynek"] and (z["sym"] not in rynek.WSZYSTKIE or z["etap"] == "Pierwszy dzień" and z["data"] > LISTA_Z_DNIA):
                 nauczone[z["sym"]] = z["rynek"]
@@ -520,7 +520,7 @@ def nowe_na_gieldzie(spolki, pelna, nauczone):
              "rynek": next((x["rynek"] for x in reversed(z) if x["rynek"]), None), "data": ost["data"], "kurs": None, "zmiana": None, "kurs_od": None}
         if dawna or any(x["przenosiny"] for x in z):
             formalne = [x for x in z if x["etap"] != "Zapowiedź"]
-            if h is not None and formalne and (pierwsze or any(x["przenosiny"] for x in z)) and formalne[-1]["data"] >= rok_temu:
+            if h is not None and h.index[-1].date() >= dzis - timedelta(days=10) and formalne and (pierwsze or any(x["przenosiny"] for x in z)) and formalne[-1]["data"] >= rok_temu:
                 wynik.append({**w, "typ": "zmiana", "id": formalne[-1]["id"], "data": formalne[-1]["data"],
                               "rynek": pierwsze[-1]["rynek"] if pierwsze else rynek.rynek(sym, nauczone)})
         elif pierwsze or notowana_od:
