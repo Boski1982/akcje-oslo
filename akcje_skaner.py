@@ -128,6 +128,28 @@ def lista_yahoo():
     return wynik
 
 
+def lista_z_zapasem(bledy):
+    """Trzy próby. Gdy Yahoo milczy, nazwy i daty raportów pochodzą z ostatniej udanej listy (do 14 dni), bez starych kwot."""
+    zapas, dzis, blad = wczytaj("yahoo.json", {}), datetime.now().date(), None
+    for proba in range(3):
+        if proba:
+            time.sleep(PRZERWA * 20 * proba)
+        try:
+            lista = lista_yahoo()
+            if len(lista) < 100:
+                raise RuntimeError(f"tylko {len(lista)} spółek na liście")
+            pola = ("longName", "shortName", "earningsTimestampStart", "earningsTimestamp")
+            zapisz(DANE / "yahoo.json", {"kiedy": str(dzis), "spolki": {s: {k: q[k] for k in pola if q.get(k)} for s, q in lista.items()}})
+            return lista
+        except Exception as ex:
+            blad = ex
+    if zapas.get("kiedy", "") >= str(dzis - timedelta(days=14)):
+        bledy.append(f"Lista Yahoo nie odpowiada ({type(blad).__name__}). Nazwy i daty raportów są z {zapas['kiedy']}")
+        return zapas["spolki"]
+    bledy.append(f"Lista Yahoo nie odpowiada ({type(blad).__name__}). Zamiast nazw są symbole, brakuje dat raportów")
+    return {}
+
+
 def historia_kursow(symbole):
     import yfinance as yf
     wynik = {}
@@ -902,11 +924,7 @@ def main():
         bledy.append(f"NewsWeb (nowe na giełdzie): {ex}")
 
     print("Lista spółek z Yahoo...", flush=True)
-    try:
-        yahoo = {s: q for s, q in lista_yahoo().items() if not zbedny(s)}
-    except Exception as ex:
-        yahoo = {}
-        bledy.append(f"Lista wskaźników Yahoo: {ex}")
+    yahoo = {s: q for s, q in lista_z_zapasem(bledy).items() if not zbedny(s)}
     symbole = sorted(rynek.WSZYSTKIE | set(yahoo) | POTWIERDZONE)
 
     print("Transakcje insiderów...", flush=True)
