@@ -1109,7 +1109,7 @@ def ocena_stara(d):
 
 # ---------- Unicorn: szybko rosnące spółki ----------
 UNI_WAGI = {"wzrost": 25, "przyspieszenie": 15, "marza": 15, "gotowka": 15, "skala": 10, "akcje": 10, "insiderzy": 5, "sila": 5}
-UNI_KAP, UNI_OBROT, UNI_PRZYCHODY, UNI_WZROST = (100e6, 10e9), 100_000, 20e6, 0.20  # NOK, NOK dziennie, NOK rocznie, wzrost sprzedaży
+UNI_KAP, UNI_OBROT, UNI_PRZYCHODY, UNI_WZROST, UNI_TERAZ = (100e6, 10e9), 100_000, 20e6, 0.20, 0.15  # NOK, NOK dziennie, NOK rocznie, wzrost sprzedaży
 
 
 def uni_kandydat(c, kap, obrot, waluty):
@@ -1146,6 +1146,9 @@ def wyniki_roczne(symbole, pamiec, bledy):
     return {s: x for s, x in pamiec.items() if x["kiedy"] >= str(dzis - timedelta(days=45))}
 
 
+UNI_SKOK = 3.0  # wzrost ponad 300% to zwykle prawie zerowa sprzedaż rok wcześniej, więc się nie liczy
+
+
 def unicorn(d, c, lata, waluty, obx_m6):
     """Ocena wzrostu 0-100, niezależna od głównej. Nieznany składnik liczy się jako połowa punktów, a przy ponad trzech brakach nie ma oceny."""
     def zm(a, b):
@@ -1155,15 +1158,21 @@ def unicorn(d, c, lata, waluty, obx_m6):
     rok = zm(lata[-2][1], lata[-1][1]) if swieze and len(lata) > 1 else None
     rok_wczesniej = zm(lata[-3][1], lata[-2][1]) if swieze and len(lata) > 2 else None
     kw = c.get("wzrost")  # ostatni kwartał lub półrocze wobec tego samego okresu rok wcześniej
-    znane = [min(x, 2) for x in (kw, rok) if x is not None]
-    if not znane or statistics.mean(znane) < UNI_WZROST or min(znane) < 0:
+    fx = waluty.get(c.get("waluta"))
+    if swieze and fx and lata[-1][1] * fx < UNI_PRZYCHODY:
+        return None  # w ostatnim roku prawie nie było sprzedaży
+    skok = any(x is not None and x > UNI_SKOK for x in (kw, rok))
+    kw, rok, rok_wczesniej = (None if x is not None and x > UNI_SKOK else x for x in (kw, rok, rok_wczesniej))
+    znane = [min(x, 1.5) for x in (kw, rok) if x is not None]
+    if not znane or statistics.mean(znane) < UNI_WZROST or min(znane) < 0 or (kw is not None and kw < UNI_TERAZ):
         return None
-    marze = [x[2] / x[1] if x[2] is not None else None for x in lata] if swieze else []
+    sensowna = lambda x: x if x is not None and -3 <= x <= 1 else None
+    marze = [sensowna(x[2] / x[1]) if x[2] is not None else None for x in lata] if swieze else []
     teraz, dawniej = (marze[-1], marze[-2]) if len(marze) > 1 else (None, None)
     if teraz is None and c.get("ebitda") is not None and c.get("przychody"):
-        teraz = c["ebitda"] / c["przychody"]
+        teraz = sensowna(c["ebitda"] / c["przychody"])
     akcje = zm(lata[-2][3], lata[-1][3]) if swieze and len(lata) > 1 else None
-    akcje = akcje if akcje is not None else d["nowych"] / 100 if d.get("nowych") is not None else None
+    akcje = None if akcje is not None and akcje > UNI_SKOK else akcje if akcje is not None else d["nowych"] / 100 if d.get("nowych") is not None else None
     czesci = {
         "wzrost": skala(statistics.mean(znane), 0, 0.5),
         "przyspieszenie": srednia(sk(None if kw is None or rok is None else kw - rok, -0.2, 0.2), sk(None if rok is None or rok_wczesniej is None else rok - rok_wczesniej, -0.2, 0.2)),
@@ -1175,12 +1184,11 @@ def unicorn(d, c, lata, waluty, obx_m6):
         "sila": sk(None if d["m6"] is None or obx_m6 is None else d["m6"] - obx_m6, -20, 40),
     }
     brak = sum(v is None for v in czesci.values())
-    fx = waluty.get(c.get("waluta"))
     ps = d["kap"] / (c["przychody"] * fx) if fx and c.get("przychody") and d["kap"] else None
     proc = lambda x: None if x is None else liczba(x * 100, 0)
     return {"ocena": None if brak > 3 else round(sum(UNI_WAGI[k] * (0.5 if v is None else v) for k, v in czesci.items())),
             "czesci": {k: None if v is None else round(v * 100) for k, v in czesci.items()}, "kw": proc(kw), "rok": proc(rok), "marza": proc(teraz), "marza_byla": proc(dawniej),
-            "przelom": bool(teraz is not None and dawniej is not None and teraz > 0 >= dawniej), "ps": liczba(ps, 1), "akcje": proc(akcje), "marza_b": proc(c.get("marza_b")),
+            "skok": skok, "przelom": bool(teraz is not None and dawniej is not None and teraz > 0 >= dawniej), "ps": liczba(ps, 1), "akcje": proc(akcje), "marza_b": proc(c.get("marza_b")),
             "lata": [x[:3] for x in lata], "waluta": c.get("waluta"), "bio": (c.get("branza") or "") in ("Biotechnology", "Drug Manufacturers - Specialty & Generic")}
 
 
