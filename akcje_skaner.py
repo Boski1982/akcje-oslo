@@ -35,7 +35,7 @@ WAGI_STARE = {"cel": 30, "wycena": 25, "dywidenda": 20, "trend": 25}  # poprzedn
 MIN_DANYCH = 60          # poniżej tylu % danych spółka nie dostaje oceny
 MIN_ANALITYKOW = 3
 LIMIT_NIEPEWNY = 60      # najwyższa ocena, gdy co najmniej 2 sygnały mówią, że zysk jest niepewny (1 sygnał: -5 pkt)
-WERSJA_OCENY = 5         # zwiększ po każdej zmianie zasad oceny; test rankingu pokazuje, którą wersję mierzy
+WERSJA_OCENY = 6         # zwiększ po każdej zmianie zasad oceny; test rankingu pokazuje, którą wersję mierzy
 KOSZT = 0.3              # zakładany koszt jednej transakcji w % (prowizja i spread), tylko do testu rankingu
 DUZO_AKCJI = 15          # % przyrostu liczby akcji w rok, od którego przy ujemnej gotówce działa limit oceny
 MIN_ZAPAS = 12           # ostrzeżenie, gdy gotówki starczy na mniej miesięcy
@@ -395,7 +395,8 @@ def fundamenty(symbole, pamiec, bledy):
     pola = {"cel": "targetMeanPrice", "min": "targetLowPrice", "max": "targetHighPrice", "srednia": "recommendationMean",
             "roe": "returnOnEquity", "dlug": "totalDebt", "gotowka": "totalCash", "ebitda": "ebitda",
             "fcf": "freeCashflow", "zysk": "netIncomeToCommon", "kap": "marketCap", "cfo": "operatingCashflow",
-            "pb": "priceToBook", "wyplata": "payoutRatio", "eps": "trailingEps", "eps_prog": "forwardEps", "exdyw": "exDividendDate", "okres": "mostRecentQuarter"}
+            "pb": "priceToBook", "wyplata": "payoutRatio", "eps": "trailingEps", "eps_prog": "forwardEps", "exdyw": "exDividendDate", "okres": "mostRecentQuarter",
+            "przychody": "totalRevenue", "wzrost": "revenueGrowth", "marza_b": "grossMargins"}
     for s in symbole:
         if porazki >= 6:
             bledy.append("Yahoo ograniczyło zapytania o dane finansowe, część pochodzi z poprzednich dni")
@@ -992,6 +993,11 @@ def sk(x, zero, maks):
     return None if x is None else skala(x, zero, maks)
 
 
+def pkt_dywidenda(y):
+    """Bez skoków: pełne punkty od 6 do 8%, połowa przy 12%, zero od 20%, bo bardzo wysoka dywidenda zwykle nie jest trwała."""
+    return skala(y, 0, 6) if y <= 8 else 1 - (y - 8) / 8 if y <= 12 else skala(y, 20, 12) / 2
+
+
 def trend(d):
     if d["sr200"] is None or d["m6"] is None:
         return None
@@ -1060,8 +1066,8 @@ def ocena(d):
         "jakosc": jakosc,
         "wycena": wycena,
         "trend": trend(d),
-        # bez pokrycia: zero punktów, powyżej 10%: najwyżej połowa, bo zwykle nie jest trwała
-        "dywidenda": None if y is None else 0.0 if d["dyw_uwaga"] else skala(y, 0, 6) if y <= 10 else min(0.5, skala(y, 20, 10)),
+        # bez pokrycia: zero punktów
+        "dywidenda": None if y is None else 0.0 if d["dyw_uwaga"] else pkt_dywidenda(y),
     }
     if d["szczyt_cyklu"] and czesci["dywidenda"] is not None:
         czesci["dywidenda"] /= 2
@@ -1072,8 +1078,11 @@ def ocena(d):
     d["wklad"] = None
     if w is None:
         return None, pokrycie
-    waga, dod = sum(WAGI[k] for k, v in czesci.items() if v is not None), max(-5, min(5, d["pkt_insider"] + d["pkt_short"]))
-    d["wklad"] = {**{k: round(100 * WAGI[k] * v / waga, 1) for k, v in czesci.items() if v is not None}, "sygnaly": dod}
+    # brak całej części liczy się jako połowa jej punktów, żeby luka w danych nie podnosiła oceny
+    pelne = {k: 0.5 if v is None else v for k, v in czesci.items()}
+    w = sum(WAGI[k] * v for k, v in pelne.items())
+    dod = max(-5, min(5, d["pkt_insider"] + d["pkt_short"]))
+    d["wklad"] = {**{k: round(WAGI[k] * v, 1) for k, v in pelne.items()}, "sygnaly": dod}
     przed = w + dod
     w, bez_limitu = po_korektach(w, d)
     if bez_limitu:
@@ -1098,12 +1107,89 @@ def ocena_stara(d):
     return None if w is None else round(w)
 
 
+# ---------- Unicorn: szybko rosnące spółki ----------
+UNI_WAGI = {"wzrost": 25, "przyspieszenie": 15, "marza": 15, "gotowka": 15, "skala": 10, "akcje": 10, "insiderzy": 5, "sila": 5}
+UNI_KAP, UNI_OBROT, UNI_PRZYCHODY, UNI_WZROST = (100e6, 10e9), 100_000, 20e6, 0.20  # NOK, NOK dziennie, NOK rocznie, wzrost sprzedaży
+
+
+def uni_kandydat(c, kap, obrot, waluty):
+    """Mała lub średnia spółka z prawdziwą sprzedażą, z dowolnej branży."""
+    fx = waluty.get(c.get("waluta"))
+    return bool(fx and kap and UNI_KAP[0] <= kap <= UNI_KAP[1] and (obrot or 0) >= UNI_OBROT and (c.get("przychody") or 0) * fx >= UNI_PRZYCHODY)
+
+
+def wyniki_roczne(symbole, pamiec, bledy):
+    """Sprzedaż, EBITDA i liczba akcji z kilku lat. Odświeżane co tydzień, bo zmieniają się rzadko."""
+    import yfinance as yf
+    dzis, porazki = datetime.now().date(), 0
+    for s in symbole:
+        if s in pamiec and pamiec[s]["kiedy"] >= str(dzis - timedelta(days=7)):
+            continue
+        try:
+            t = yf.Ticker(s + ".OL").income_stmt
+            if t is None or t.empty:
+                pamiec[s], porazki = {"kiedy": str(dzis), "lata": []}, 0  # Yahoo nie ma danych tej spółki, to nie blokada
+                continue
+
+            def wiersz(*nazwy):
+                return next((t.loc[n] for n in nazwy if n in t.index), None)
+            pola = (wiersz("Total Revenue", "Operating Revenue"), wiersz("EBITDA", "Normalized EBITDA"), wiersz("Diluted Average Shares", "Basic Average Shares"))
+            lata = [[str(k.date()), *(None if p is None else liczba(p[k], 0) for p in pola)] for k in sorted(t.columns)]
+            pamiec[s] = {"kiedy": str(dzis), "lata": [x for x in lata if x[1]]}
+            porazki = 0
+        except Exception as ex:
+            porazki += 1
+            if porazki >= 6:
+                bledy.append(f"Yahoo (wyniki roczne): {type(ex).__name__}, część spółek w zakładce Unicorn ma niepełne dane")
+                break
+        time.sleep(PRZERWA / 2)
+    return {s: x for s, x in pamiec.items() if x["kiedy"] >= str(dzis - timedelta(days=45))}
+
+
+def unicorn(d, c, lata, waluty, obx_m6):
+    """Ocena wzrostu 0-100, niezależna od głównej. Nieznany składnik liczy się jako połowa punktów, a przy ponad trzech brakach nie ma oceny."""
+    def zm(a, b):
+        return b / a - 1 if a and b and a > 0 else None
+    lata = [x for x in lata if x[1] and x[1] > 0][-4:]
+    swieze = bool(lata) and lata[-1][0] >= str(datetime.now().date() - timedelta(days=550))
+    rok = zm(lata[-2][1], lata[-1][1]) if swieze and len(lata) > 1 else None
+    rok_wczesniej = zm(lata[-3][1], lata[-2][1]) if swieze and len(lata) > 2 else None
+    kw = c.get("wzrost")  # ostatni kwartał lub półrocze wobec tego samego okresu rok wcześniej
+    znane = [min(x, 2) for x in (kw, rok) if x is not None]
+    if not znane or statistics.mean(znane) < UNI_WZROST or min(znane) < 0:
+        return None
+    marze = [x[2] / x[1] if x[2] is not None else None for x in lata] if swieze else []
+    teraz, dawniej = (marze[-1], marze[-2]) if len(marze) > 1 else (None, None)
+    if teraz is None and c.get("ebitda") is not None and c.get("przychody"):
+        teraz = c["ebitda"] / c["przychody"]
+    akcje = zm(lata[-2][3], lata[-1][3]) if swieze and len(lata) > 1 else None
+    akcje = akcje if akcje is not None else d["nowych"] / 100 if d.get("nowych") is not None else None
+    czesci = {
+        "wzrost": skala(statistics.mean(znane), 0, 0.5),
+        "przyspieszenie": srednia(sk(None if kw is None or rok is None else kw - rok, -0.2, 0.2), sk(None if rok is None or rok_wczesniej is None else rok - rok_wczesniej, -0.2, 0.2)),
+        "marza": srednia(sk(None if teraz is None or dawniej is None else teraz - dawniej, -0.1, 0.1), sk(teraz, -0.3, 0.2)),
+        "gotowka": 1.0 if (c.get("cfo") or 0) > 0 else sk(d["zapas"], 6, 24),
+        "skala": sk(c.get("marza_b"), 0.2, 0.7),
+        "akcje": sk(akcje, 0.25, 0.0),
+        "insiderzy": d["pkt_insider"] / 5,
+        "sila": sk(None if d["m6"] is None or obx_m6 is None else d["m6"] - obx_m6, -20, 40),
+    }
+    brak = sum(v is None for v in czesci.values())
+    fx = waluty.get(c.get("waluta"))
+    ps = d["kap"] / (c["przychody"] * fx) if fx and c.get("przychody") and d["kap"] else None
+    proc = lambda x: None if x is None else liczba(x * 100, 0)
+    return {"ocena": None if brak > 3 else round(sum(UNI_WAGI[k] * (0.5 if v is None else v) for k, v in czesci.items())),
+            "czesci": {k: None if v is None else round(v * 100) for k, v in czesci.items()}, "kw": proc(kw), "rok": proc(rok), "marza": proc(teraz), "marza_byla": proc(dawniej),
+            "przelom": bool(teraz is not None and dawniej is not None and teraz > 0 >= dawniej), "ps": liczba(ps, 1), "akcje": proc(akcje), "marza_b": proc(c.get("marza_b")),
+            "lata": [x[:3] for x in lata], "waluta": c.get("waluta"), "bio": (c.get("branza") or "") in ("Biotechnology", "Drug Manufacturers - Specialty & Generic")}
+
+
 # ---------- Historia ----------
 def otworz_baze():
     b = sqlite3.connect(DANE / "historia.sqlite")
     b.execute("""CREATE TABLE IF NOT EXISTS dni(data TEXT, sym TEXT, kurs REAL, ocena REAL, stara REAL, cel_kr REAL,
         analitycy INT, pe REAL, ev REAL, fcf REAL, dlug REAL, dyw REAL, short REAL, obrot REAL, plynna INT, PRIMARY KEY(data, sym))""")
-    for kolumna, typ in (("wersja", "INT"), ("wklad", "TEXT"), ("z_analitykami", "REAL"), ("bez_trendu", "REAL")):
+    for kolumna, typ in (("wersja", "INT"), ("wklad", "TEXT"), ("z_analitykami", "REAL"), ("bez_trendu", "REAL"), ("unicorn", "REAL")):
         if kolumna not in [k[1] for k in b.execute("PRAGMA table_info(dni)")]:
             b.execute(f"ALTER TABLE dni ADD COLUMN {kolumna} {typ}")
     stary = DANE / "historia.json"  # przejęcie historii z poprzedniej wersji
@@ -1178,6 +1264,13 @@ def zwrot(h, dzien):
     return (float(od.iloc[-1]) / float(od.iloc[0]) - 1) * 100 if len(od) > 1 and od.iloc[0] else None
 
 
+def test_unicorn(uni):
+    """Średni i typowy wynik 10 najwyżej ocenionych spółek z zakładki Unicorn."""
+    r = [v[1] for v in sorted(uni, key=lambda v: (-v[2], v[0]))[:10]]
+    z = [x for x in r if x is not None]
+    return {"ile": len(r), "srednia": round(statistics.mean(z), 1), "mediana": round(statistics.median(z), 1)} if len(r) >= 5 and len(z) * 5 >= len(r) * 4 else None
+
+
 def porownanie_metod(w):
     """Dla każdej metody: wynik grupy najwyższych ocen i jej przewaga nad grupą najniższych."""
     wynik = {}
@@ -1203,7 +1296,15 @@ def grupy_ocen(w, i_oceny=2):
     return wynik
 
 
-def sprawdzian(b, hist):
+def zmiany_top10(b, spolki, dzis):
+    """Kto wszedł do dziesiątki i kto z niej wypadł od poprzedniego skanu z tymi samymi zasadami."""
+    od = b.execute("SELECT MAX(data) FROM dni WHERE data<? AND wersja=?", (str(dzis), WERSJA_OCENY)).fetchone()[0]
+    teraz = [d["sym"] for d in sorted((d for d in spolki if d["plynna"] and d["swieza"] and d["ocena"] is not None), key=lambda d: (-d["ocena"], d["sym"]))[:10]]
+    dawniej = [s for (s,) in b.execute("SELECT sym FROM dni WHERE data=? AND wersja=? AND plynna=1 AND ocena IS NOT NULL ORDER BY ocena DESC,sym LIMIT 10", (od, WERSJA_OCENY))] if od else teraz
+    return {"od": od, "teraz": teraz, "nowe": [s for s in teraz if s not in dawniej], "wypadly": [s for s in dawniej if s not in teraz]}
+
+
+def sprawdzian(b, hist, cykliczne=frozenset()):
     """Średni wynik top 10 na tle średniej wszystkich płynnych spółek z tego samego dnia.
     Skład top 10 jest ustalany przed liczeniem wyników. Brak danych jest pokazywany, nie zastępowany kolejną spółką."""
     wynik, dzis = [], datetime.now().date()
@@ -1212,8 +1313,8 @@ def sprawdzian(b, hist):
                           (str(dzis - timedelta(days=dni)), str(dzis - timedelta(days=dni + 14)))).fetchone()[0]
         if not dzien:
             continue
-        w, znikle, wersja = [], 0, 0
-        for s, k, o, st, we, wa, wt in b.execute("SELECT sym,kurs,ocena,stara,wersja,z_analitykami,bez_trendu FROM dni WHERE data=? AND plynna=1", (dzien,)).fetchall():
+        w, uni, znikle, wersja = [], [], 0, 0
+        for s, k, o, st, we, wa, wt, un, pl in b.execute("SELECT sym,kurs,ocena,stara,wersja,z_analitykami,bez_trendu,unicorn,plynna FROM dni WHERE data=?", (dzien,)).fetchall():
             if zbedny(s) or not k:
                 continue
             wersja = max(wersja, we or 0)
@@ -1222,7 +1323,10 @@ def sprawdzian(b, hist):
                 ost = b.execute("SELECT kurs,data FROM dni WHERE sym=? AND kurs IS NOT NULL ORDER BY data DESC LIMIT 1", (s,)).fetchone()
                 if ost[1] < str(dzis - timedelta(days=10)):  # od ponad 10 dni bez kursu: zniknęła z giełdy, liczy się ostatni kurs
                     r, znikle = (ost[0] / k - 1) * 100, znikle + 1
-            w.append((s, r, o, st, wa, wt))
+            if pl:
+                w.append((s, r, o, st, wa, wt))
+            if un is not None:
+                uni.append((s, r, un))
 
         def top(i):
             sklad = sorted((v for v in w if v[i] is not None), key=lambda v: -v[i])[:10]
@@ -1235,7 +1339,7 @@ def sprawdzian(b, hist):
             wynik.append({"od": dzien, "nowy": n, "po_kosztach": None if n is None else round(n - 2 * KOSZT, 1), "mediana": med, "stary": st,
                           "obx": zwrot(INDEKS["obx"], dzien) if "obx" in INDEKS and INDEKS["obx"].index[0].date() <= datetime.fromisoformat(dzien).date() else None,
                           "rynek": round(statistics.mean(znane), 1), "rynek_mediana": round(statistics.median(znane), 1), "spolki": sp,
-                          "znikle": znikle, "ile": ile, "wersja": wersja, "grupy": grupy_ocen(w), "metody": porownanie_metod(w)})
+                          "znikle": znikle, "ile": ile, "wersja": wersja, "grupy": grupy_ocen(w), "bez_cyklu": grupy_ocen([v for v in w if v[0] not in cykliczne]), "unicorn": test_unicorn(uni), "metody": porownanie_metod(w)})
     return wynik
 
 
@@ -1318,6 +1422,10 @@ def main():
     zapisz(DANE / "fundamenty.json", cele)
     waluty = kursy_walut({c.get("waluta") for c in cele.values()} | {w for t in ins for _, w in t["kwoty"]}, bledy)
     policz_wartosci(ins, waluty)
+    uni = [s for s in hist if uni_kandydat(cele.get(s, {}), yahoo.get(s, {}).get("marketCap") or cele.get(s, {}).get("kap"), z_historii(hist[s])["obrot"], waluty)]
+    print(f"Wyniki roczne {len(uni)} kandydatów na szybki wzrost...", flush=True)
+    roczne = wyniki_roczne(uni, wczytaj("wzrost.json", {}), bledy)
+    zapisz(DANE / "wzrost.json", roczne)
     nowych = rozwodnienie(sorted(set(nowe_akcje) & set(hist)), pelna, bledy)
     dawne_cele = rewizje(baza)
 
@@ -1355,7 +1463,7 @@ def main():
                 "debiut": debiut.get(s), "plynna": bool(d["obrot"] and d["obrot"] >= MIN_OBROT), "moja": s in moje,
                 "swieza": d["data"] >= str(dzis - timedelta(days=10)),
             })
-            d["dyw_uwaga"] = bool((d["dyw"] or 0) >= 5 and (
+            d["dyw_uwaga"] = bool((d["dyw"] or 0) > 0 and (
                 (d["wyplata"] or 0) > 100 or (d["fcf"] is not None and d["fcf"] < 0) or d["dyw"] > 50))
             zrodlo = towar.get(surowiec_spolki(s, branza))
             d["surowiec"] = {"sym": zrodlo["sym"], "nazwa": zrodlo["nazwa"], "zmiana": zrodlo["wobec_roku"]} if zrodlo and zrodlo.get("slabnie") else None
@@ -1363,6 +1471,7 @@ def main():
             d["ryzyko_emisji"] = bool((d["zapas"] is not None and d["zapas"] < MIN_ZAPAS) or ((d["nowych"] or 0) >= DUZO_AKCJI and d["fcf"] is not None and d["fcf"] < 0))
             d["pkt_insider"], d["pkt_short"] = pkt_insider(kupno.get(s, []), d, wykresy[s]), pkt_short(d["short"])
             d["ocena"], d["pokrycie"] = ocena(d)
+            d["unicorn"] = unicorn(d, c, roczne.get(s, {}).get("lata", []), waluty, (towar.get("OBX.OL") or {}).get("m6")) if s in uni else None
             d["stara"] = ocena_stara(d)
             d["stary_raport"] = bool(d["okres"] and d["okres"] < str(dzis - timedelta(days=STARY_RAPORT)))
             d["braki"], d["wskaznikow"] = braki(d)
@@ -1378,17 +1487,17 @@ def main():
         d["udzial"] = round(100 * wart[d["sym"]] / sum(wart.values()), 1) if d["sym"] in wart else None
 
     sprawdz_kompletnosc(baza, spolki, dzis)
-    test = sprawdzian(baza, pelna)
+    test = sprawdzian(baza, pelna, {d["sym"] for d in spolki if d["cykl"] is not False or d["sym"] in LOSOS_SPOLKI})
     wklady = {d["sym"]: d.get("wklad") for d in spolki}
     oceny_od = zmiany_ocen(baza, spolki, dzis)
-    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja,wklad,z_analitykami,bez_trendu)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja,wklad,z_analitykami,bez_trendu,unicorn)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
         (str(dzis), d["sym"], d["kurs"], d["ocena"], d["stara"], d["cel_kr"], d["analitycy"], d["pe"], d["ev"], d["fcf"], d["dlug"],
          d["dyw"], d["short"]["teraz"] if d["short"] else None, d["obrot"], int(d["plynna"]), WERSJA_OCENY,
-         json.dumps(wklady[d["sym"]]) if wklady[d["sym"]] else None, *(d["warianty"][n] for n in ("z_analitykami", "bez_trendu"))) for d in spolki if d["swieza"]])
+         json.dumps(wklady[d["sym"]]) if wklady[d["sym"]] else None, *(d["warianty"][n] for n in ("z_analitykami", "bez_trendu")), (d["unicorn"] or {}).get("ocena")) for d in spolki if d["swieza"]])
     baza.execute("UPDATE dni SET wklad=NULL WHERE data<?", (str(dzis - timedelta(days=14)),))  # potrzebne tylko do wyjaśnienia zmian z tygodnia
     baza.commit()
-    oceny = historia_ocen(baza, dzis)
+    oceny, top10 = historia_ocen(baza, dzis), zmiany_top10(baza, spolki, dzis)
     for d in spolki:
         d.pop("warianty", None)
     ile_dni, od_dnia = baza.execute("SELECT COUNT(DISTINCT data), MIN(data) FROM dni WHERE wersja=?", (WERSJA_OCENY,)).fetchone()
@@ -1405,11 +1514,12 @@ def main():
     zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
     zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins,
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
-                               "sprawdzian": test, "bledy": bledy, "wagi": WAGI,
+                               "sprawdzian": test, "bledy": bledy, "wagi": WAGI, "top10": top10, "uni_wagi": UNI_WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "historia": {"dni": ile_dni, "od": od_dnia}, "wersja": WERSJA_OCENY, "koszt": KOSZT, "min_zapas": MIN_ZAPAS,
                                "tryb": {"schedule": "automatyczny", "workflow_dispatch": "ręczny"}.get(os.environ.get("GITHUB_EVENT_NAME")),
                                "oczekiwane": len(set(symbole) - {n["sym"] for n in nowe if n["typ"] == "wkrotce"}), "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
+    print(f"Unicorn: {sum((d['unicorn'] or {}).get('ocena') is not None for d in spolki)} spółek z oceną wzrostu, kandydaci {len(uni)}, z wynikami rocznymi {sum(s in roczne for s in uni)}")
     print(f"Szwedzki rejestr: {sum(t['id'].startswith('fi-') for t in ins)} wpisów, belgijski: {sum(t['id'].startswith('be-') for t in ins)}")
     print(f"Zakupy insiderów: {sum(t['rodzaj'] == 'kupno' for t in ins)}, spółki kupowane przez kilka osób: "
           f"{sum(len(x['osoby']) > 1 for x in skupiska(ins, wykresy))}, zmiany shortów: "
