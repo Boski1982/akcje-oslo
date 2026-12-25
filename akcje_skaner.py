@@ -19,17 +19,28 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 import rynek
 
 # ====== USTAWIENIA: tu możesz zmieniać ======
-WAGI = {"jakosc": 25, "wycena": 25, "trend": 20, "dywidenda": 15, "cel": 10, "rewizja": 5}
+WAGI = {"jakosc": 35, "wycena": 30, "trend": 20, "dywidenda": 15}  # cele analityków są tylko informacją w oknie spółki
+# Metody liczone w tle, tylko do porównania w Statystykach. Nie zmieniają oceny na stronie.
+WARIANTY = {"z_analitykami": {"jakosc": 25, "wycena": 25, "trend": 20, "dywidenda": 15, "cel": 10, "rewizja": 5},
+            "bez_trendu": {"jakosc": 35, "wycena": 30, "dywidenda": 15}}
+MIN_SPOLEK, MIN_WSKAZNIKOW = 85, 75  # % poprzedniego skanu; poniżej tego strona zostaje bez zmian
+STARY_RAPORT = 300       # po tylu dniach od końca okresu dane finansowe dostają ostrzeżenie
 WAGI_STARE = {"cel": 30, "wycena": 25, "dywidenda": 20, "trend": 25}  # poprzedni system, tylko do porównania
 MIN_DANYCH = 60          # poniżej tylu % danych spółka nie dostaje oceny
 MIN_ANALITYKOW = 3
 LIMIT_NIEPEWNY = 60      # najwyższa ocena, gdy co najmniej 2 sygnały mówią, że zysk jest niepewny (1 sygnał: -5 pkt)
-WERSJA_OCENY = 4         # zwiększ po każdej zmianie zasad oceny; test rankingu pokazuje, którą wersję mierzy
+WERSJA_OCENY = 5         # zwiększ po każdej zmianie zasad oceny; test rankingu pokazuje, którą wersję mierzy
+KOSZT = 0.3              # zakładany koszt jednej transakcji w % (prowizja i spread), tylko do testu rankingu
+DUZO_AKCJI = 15          # % przyrostu liczby akcji w rok, od którego przy ujemnej gotówce działa limit oceny
+MIN_ZAPAS = 12           # ostrzeżenie, gdy gotówki starczy na mniej miesięcy
+# Yahoo wpisuje te spółki do budownictwa albo nie zna ich branży, a to flota offshore
+BRANZE = {"DOFG": "Oil & Gas Equipment & Services", "AHTS": "Oil & Gas Equipment & Services", "CDLR": "Marine Shipping"}
 MIN_OBROT = 1_000_000    # kr dziennie; poniżej: "mała płynność"
 DNI_INSIDER = 30
 DNI_EMISJE = 45
@@ -51,16 +62,23 @@ SUROWCE = [  # symbol Yahoo, nazwa, jednostka, grupa, kategoria spółek, które
     ("HG=F", "Miedź", "USD za funt", "Surowce", "Surowce i chemia"),
     ("GC=F", "Złoto", "USD za uncję", "Surowce", "Surowce i chemia"),
     ("SI=F", "Srebro", "USD za uncję", "Surowce", "Surowce i chemia"),
-    ("USDNOK=X", "Dolar", "NOK", "Waluty", None),
-    ("EURNOK=X", "Euro", "NOK", "Waluty", None),
     ("OBX.OL", "Indeks OBX", "pkt", "Giełda w Oslo", None),
     ("BDRY", "Masowce (fundusz BDRY)", "USD", "Fracht", "Statki"),
     ("BWET", "Tankowce (fundusz BWET)", "USD", "Fracht", "Statki"),
 ]
+# „Surowiec słabnie”: cena niższa od średniej z roku o tyle procent. Fundusze frachtowe wahają się mocniej, więc mają wyższy próg.
+SLABNIE = {"BZ=F": 10, "LOSOS": 10, "BWET": 20, "BDRY": 20}
+LOSOS_SPOLKI = {"AFISH", "ANDF", "AUSS", "BAKKA", "GIGA", "GSF", "ISLAX", "KLDVK", "LSG", "MAS", "MOWI", "SALM", "SALME"}
+TANKOWCE = {"FRO", "OET", "HUNT", "CAPT", "VLCC"}  # ropa surowa; bez chemikaliowców, produktowców i flot mieszanych
+MASOWCE = {"HSHP", "CTUS", "JIN"}
 SSB = "https://data.ssb.no/api/v0/no/table/03024"  # eksport łososia, dane tygodniowe
 PRAD = "https://www.hvakosterstrommen.no"
 STREFY = {"NO2": "Prąd, południe (NO2)", "NO5": "Prąd, zachód (NO5)", "NO4": "Prąd, północ (NO4)"}
 PRAD_NA_RAZ = 30         # ile brakujących dni na strefę pobrać w jednym skanie
+# Spółki zarejestrowane w Szwecji: insiderzy zgłaszają transakcje do szwedzkiego urzędu, a nie zawsze do NewsWeb.
+# Dane są otwarte: https://fi.se/en/about-fi/about-fi.se/open-data/
+FI = "https://marknadssok.fi.se/Publiceringsklient/en-GB/Search/Search"
+SZWECJA = {"PUBLI": "PPI Public Property", "CONTX": "ContextVision", "AKOBO": "Akobo", "INIFY": "Inify"}  # symbol: nazwa w rejestrze
 KODY = {"XOSL": "Oslo Børs", "XOAS": "Expand", "MERK": "Growth"}
 _robots = {}
 
@@ -71,8 +89,8 @@ def pobierz(url, tresc=None):
         return r.read().decode("utf-8")
 
 
-def pobierz_json(url, tresc=None):
-    """Sprawdza robots.txt danego serwisu, potem czyta JSON."""
+def sprawdz_zgode(url):
+    """Czy robots.txt danego serwisu pozwala czytać ten adres. Zawsze z przerwą między zapytaniami."""
     baza = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
     if baza not in _robots:
         r = urllib.robotparser.RobotFileParser()
@@ -86,6 +104,10 @@ def pobierz_json(url, tresc=None):
     if not _robots[baza].can_fetch(UA, url):
         raise RuntimeError("serwis nie pozwala na automatyczne czytanie")
     time.sleep(PRZERWA)
+
+
+def pobierz_json(url, tresc=None):
+    sprawdz_zgode(url)
     return json.loads(pobierz(url, tresc))
 
 
@@ -192,6 +214,33 @@ def z_historii(h):
     }
 
 
+def rytm_dywidendy(h, dzis):
+    """Jak często spółka płaci. Liczone z dni odcięcia dywidendy z ostatnich dwóch lat, bez zgadywania przy nierównych odstępach."""
+    if "Dividends" not in h:
+        return None
+    dni = []
+    for d in h.index[h["Dividends"] > 0]:
+        if not dni or (d.date() - dni[-1]).days >= 12:  # zwykła i dodatkowa wypłata w tym samym tygodniu to jedna
+            dni.append(d.date())
+    if not dni:
+        return {"rodzaj": "nie płaci", "ile": 0, "ostatnia": None}
+    odst = [(b - a).days for a, b in zip(dni, dni[1:]) if (dzis - b).days <= 400]
+    pasuje = lambda lo, hi: sum(lo <= x <= hi for x in odst) >= 0.7 * len(odst)
+    wiek, rodzaj = (dzis - dni[-1]).days, None
+    if len(odst) >= 4 and pasuje(20, 45):
+        rodzaj = "miesięczna"
+    elif len(odst) >= 2 and pasuje(55, 125) and statistics.median(odst) <= 112:
+        rodzaj = "kwartalna"
+    elif len(odst) >= 2 and pasuje(90, 275) and abs(sum(odst[-2:]) - 365) <= 60 or len(odst) == 1 and 150 <= odst[0] <= 215:
+        rodzaj = "półroczna"
+    elif len(odst) == 1 and 300 <= odst[0] <= 430:
+        rodzaj = "roczna"
+    przerwa = {"miesięczna": 75, "kwartalna": 200, "półroczna": 330}.get(rodzaj, 460)
+    if wiek > przerwa:
+        rodzaj = "wstrzymana"
+    return {"rodzaj": rodzaj or ("jedna wypłata" if len(dni) == 1 else "nieregularna"), "ile": sum((dzis - d).days <= 365 for d in dni), "ostatnia": str(dni[-1])}
+
+
 RDZENIE = {s.rstrip("O") for s in rynek.WSZYSTKIE}
 
 
@@ -203,14 +252,22 @@ def zbedny(s):
     return s not in rynek.WSZYSTKIE | POTWIERDZONE and ("-" in s or s == "HUGOO" or (s.endswith("O") and s.rstrip("O") in RDZENIE))
 
 
+INDEKS = {}
+
+
 def surowce(bledy):
     """Kursy surowców, walut i indeksu. Czego Yahoo nie poda, tego strona nie pokazuje."""
     import yfinance as yf
     wynik = []
     for sym, nazwa, jednostka, grupa, kategoria in SUROWCE:
         try:
-            h = z_historii(yf.Ticker(sym).history(period="1y", auto_adjust=False).dropna(subset=["Close"]))
+            surowe = yf.Ticker(sym).history(period="1y", auto_adjust=False).dropna(subset=["Close"])
+            h, z = z_historii(surowe), surowe["Close"]
+            if sym == "OBX.OL":
+                INDEKS["obx"] = surowe  # do porównania w teście rankingu
             wynik.append({"sym": sym, "nazwa": nazwa, "jednostka": jednostka, "grupa": grupa, "kategoria": kategoria,
+                          "wobec_roku": liczba((float(z.tail(5).mean()) / float(z.mean()) - 1) * 100, 1) if len(z) >= 200 else None,
+                          "szczyt": liczba((float(z.iloc[-1]) / float(z.max()) - 1) * 100, 1) if len(z) >= 200 else None,
                           **{k: h[k] for k in ("kurs", "data", "d1", "m1", "m6", "wykres")}})
         except Exception:
             bledy.append(f"Brak kursu: {nazwa}")
@@ -224,11 +281,61 @@ def zmiana_szeregu(p, wstecz):
     return liczba((p[-1][1] / dawna - 1) * 100, 2) if dawna and dawna > 0 else None
 
 
+def od_szczytu(p, minimum):
+    """Ile % poniżej najwyższej wartości z ostatniego roku. Przy krótszej historii brak wyniku."""
+    v = [x for _, x in p if x is not None]
+    return liczba((v[-1] / max(v) - 1) * 100, 1) if len(v) >= minimum and max(v) > 0 else None
+
+
+NORGES_BANK = "https://data.norges-bank.no/api/data/EXR/B.{}.NOK.SP"  # otwarte dane banku centralnego, dni robocze
+
+
+def waluty_nb(bledy):
+    """Oficjalne kursy banku centralnego. Złoty jest odwrócony: ile złotych za jedną koronę."""
+    return [w for x in (("USD", "USDNOK", "Dolar", "NOK", (5, 20)), ("EUR", "EURNOK", "Euro", "NOK", (6, 20)), ("PLN", "NOKPLN", "Korona w złotych", "zł za 1 NOK", (0.2, 0.8))) for w in kurs_nb(*x, bledy)]
+
+
+def kurs_nb(kod, sym, nazwa, jednostka, zakres, bledy):
+    try:
+        url = NORGES_BANK.format(kod) + "?" + urllib.parse.urlencode({"format": "csv", "lastNObservations": 260, "locale": "en"})
+        sprawdz_zgode(url)
+        wiersze = [w.split(";") for w in pobierz(url).lstrip("\ufeff").replace('"', "").strip().splitlines()]
+        mnoznik = wiersze[0].index("UNIT_MULT")
+        p = sorted([w[-2], round(10 ** int(w[mnoznik]) / float(w[-1]) if kod == "PLN" else float(w[-1]) / 10 ** int(w[mnoznik]), 5)] for w in wiersze[1:] if re.fullmatch(r"\d{4}-\d\d-\d\d", w[-2]) and float(w[-1]) > 0)
+        if not p or p[-1][0] < str(datetime.now().date() - timedelta(days=14)):
+            raise RuntimeError("brak świeżego kursu")
+        if not zakres[0] < p[-1][1] < zakres[1]:
+            raise RuntimeError(f"nieprawdopodobny kurs {p[-1][1]}")
+        return [{"sym": sym, "nazwa": nazwa, "jednostka": jednostka, "grupa": "Waluty", "kategoria": None, "kurs": p[-1][1], "data": p[-1][0],
+                 "d1": zmiana_szeregu(p, 1), "m1": zmiana_szeregu(p, 21), "m6": zmiana_szeregu(p, 126), "wobec_roku": None, "szczyt": od_szczytu(p, 200),
+                 "wykres": p[::-max(1, len(p) // 120)][::-1]}]
+    except Exception as ex:
+        bledy.append(f"Norges Bank ({nazwa}): {type(ex).__name__}: {ex}")
+        return []
+
+
+def losos_rok_do_roku(p):
+    """Ostatnie 4 tygodnie na tle tych samych tygodni rok wcześniej, bo cena łososia zależy od pory roku."""
+    teraz, dawniej = [v for _, v in p[-4:]], [v for _, v in p[-56:-52]]
+    if len(p) < 54 or None in teraz or not [v for v in dawniej if v]:
+        return None
+    return liczba((statistics.mean(teraz) / statistics.mean(v for v in dawniej if v) - 1) * 100, 1)
+
+
+def surowiec_spolki(s, branza):
+    """Symbol surowca, od którego najmocniej zależy zysk spółki. Tylko oczywiste przypadki."""
+    if s in LOSOS_SPOLKI:
+        return "LOSOS"
+    if s in TANKOWCE or s in MASOWCE:
+        return "BWET" if s in TANKOWCE else "BDRY"
+    return "BZ=F" if branza in ("Oil & Gas E&P", "Oil & Gas Integrated") else None
+
+
 def losos(bledy):
     """Średnia cena eksportowa świeżego łososia z hodowli, tydzień po tygodniu (SSB, tabela 03024)."""
     pytanie = {"query": [{"code": "VareGrupper2", "selection": {"filter": "item", "values": ["01"]}},
                          {"code": "ContentsCode", "selection": {"filter": "item", "values": ["Kilopris"]}},
-                         {"code": "Tid", "selection": {"filter": "top", "values": ["54"]}}], "response": {"format": "json-stat2"}}
+                         {"code": "Tid", "selection": {"filter": "top", "values": ["57"]}}], "response": {"format": "json-stat2"}}
     try:
         r = pobierz_json(SSB, pytanie)
         tygodnie = sorted(r["dimension"]["Tid"]["category"]["index"].items(), key=lambda x: x[1])
@@ -239,7 +346,8 @@ def losos(bledy):
         if (datetime.now().date() - datetime.fromisocalendar(int(rok), int(tydz), 7).date()).days > 28:
             bledy.append(f"SSB: ostatnia cena łososia jest dopiero z tygodnia {tydz}/{rok}")
         return [{"sym": "LOSOS", "nazwa": "Łosoś, cena eksportowa", "jednostka": "kr za kg", "grupa": "Surowce", "kategoria": "Ryby i łosoś",
-                 "kurs": p[-1][1], "data": p[-1][0], "d1": None, "m1": zmiana_szeregu(p, 4), "m6": zmiana_szeregu(p, 26), "wykres": [x for x in p if x[1] is not None]}]
+                 "kurs": p[-1][1], "data": p[-1][0], "d1": None, "m1": zmiana_szeregu(p, 4), "m6": zmiana_szeregu(p, 26), "wobec_roku": losos_rok_do_roku(p), "szczyt": od_szczytu(p[-53:], 50),
+                 "wykres": [x for x in p if x[1] is not None]}]
     except Exception as ex:
         bledy.append(f"SSB (cena łososia): {ex}")
         return []
@@ -275,7 +383,7 @@ def prad(bledy):
         if p and p[-1][0] >= str(dzis - timedelta(days=3)):
             wynik.append({"sym": "PRAD_" + strefa, "nazwa": nazwa, "jednostka": "øre za kWh, średnia 7 dni", "grupa": "Prąd w Norwegii",
                           "kategoria": "Prąd i zielona energia", "kurs": p[-1][1], "data": p[-1][0], "d1": zmiana_szeregu(p, 1),
-                          "m1": zmiana_szeregu(p, 30), "m6": zmiana_szeregu(p, 182), "wykres": p[::-max(1, len(p) // 120)][::-1]})
+                          "m1": zmiana_szeregu(p, 30), "m6": zmiana_szeregu(p, 182), "szczyt": od_szczytu(p[-366:], 330), "wykres": p[::-max(1, len(p) // 120)][::-1]})
     zapisz(DANE / "prad.json", pam)
     return wynik
 
@@ -287,7 +395,7 @@ def fundamenty(symbole, pamiec, bledy):
     pola = {"cel": "targetMeanPrice", "min": "targetLowPrice", "max": "targetHighPrice", "srednia": "recommendationMean",
             "roe": "returnOnEquity", "dlug": "totalDebt", "gotowka": "totalCash", "ebitda": "ebitda",
             "fcf": "freeCashflow", "zysk": "netIncomeToCommon", "kap": "marketCap", "cfo": "operatingCashflow",
-            "pb": "priceToBook", "wyplata": "payoutRatio", "eps": "trailingEps", "eps_prog": "forwardEps", "exdyw": "exDividendDate"}
+            "pb": "priceToBook", "wyplata": "payoutRatio", "eps": "trailingEps", "eps_prog": "forwardEps", "exdyw": "exDividendDate", "okres": "mostRecentQuarter"}
     for s in symbole:
         if porazki >= 6:
             bledy.append("Yahoo ograniczyło zapytania o dane finansowe, część pochodzi z poprzednich dni")
@@ -305,6 +413,32 @@ def fundamenty(symbole, pamiec, bledy):
         time.sleep(PRZERWA / 2)
     granica = str(dzis - timedelta(days=14))
     return {s: c for s, c in pamiec.items() if c["kiedy"] >= granica}
+
+
+def rozwodnienie(symbole, hist, bledy):
+    """O ile % wzrosła liczba akcji w rok. Tylko spółki, które niedawno ogłosiły nowe akcje. Przy podziale akcji brak wyniku."""
+    import yfinance as yf
+    wynik, porazki, rok = {}, 0, datetime.now().date() - timedelta(days=365)
+    for s in symbole:
+        h = hist.get(s)
+        if h is None or ("Stock Splits" in h and (h["Stock Splits"].tail(270) > 0).any()):
+            continue
+        try:
+            x = yf.Ticker(s + ".OL").get_shares_full(start=str(rok - timedelta(days=45)))
+            x = [] if x is None else sorted((d.date(), float(v)) for d, v in x.dropna().items() if v > 0)
+            if x and x[0][0] <= rok + timedelta(days=60) and x[-1][0] >= datetime.now().date() - timedelta(days=60):
+                dawniej = [v for d, v in x if d <= rok] or [x[0][1]]
+                zm = (x[-1][1] / dawniej[-1] - 1) * 100
+                if 0.5 <= zm <= 500:
+                    wynik[s] = liczba(zm, 1)
+            porazki = 0
+        except Exception as ex:
+            porazki += 1
+            if porazki >= 4:
+                bledy.append(f"Yahoo (liczba akcji): {type(ex).__name__}")
+                break
+        time.sleep(PRZERWA / 2)
+    return wynik
 
 
 def kursy_walut(waluty, bledy):
@@ -325,7 +459,7 @@ def wskazniki(c, waluty, kurs=None):
     """P/E, EV/EBITDA i FCF liczone samodzielnie z przeliczeniem waluty na NOK. Progi sprawdza przed zaokrągleniem."""
     w = {"pe": None, "strata": None, "ev": None, "fcf": None, "dlug": None, "roe": None, "pb": None, "pe_niepewne": False, "ebitda_ujemna": False,
          "bank": bool(re.match("Banks", c.get("branza") or "")), "finanse": c.get("sektor") == "Financial Services", "kasa": None,
-         "wyplata": None if c.get("wyplata") is None else liczba(c["wyplata"] * 100, 0), "gotowka_zysk": None, "zysk_uwagi": [], "prognoza": None}
+         "wyplata": None if c.get("wyplata") is None else liczba(c["wyplata"] * 100, 0), "gotowka_zysk": None, "zysk_uwagi": [], "prognoza": None, "zapas": None}
     if c.get("roe") is not None:
         w["roe"] = liczba(c["roe"] * 100, 1)
     fx, kap, zysk, eps, eps_prog = waluty.get(c.get("waluta")), c.get("kap"), c.get("zysk"), c.get("eps") or 0, c.get("eps_prog")
@@ -350,6 +484,8 @@ def wskazniki(c, waluty, kurs=None):
     if w["finanse"]:  # dług i EBITDA banków oraz ubezpieczycieli nie mają zwykłego znaczenia
         return w
     ebitda, cfo = c.get("ebitda"), c.get("cfo")
+    if cfo is not None and cfo < 0 and c.get("gotowka") is not None:
+        w["zapas"] = round(12 * max(0, c["gotowka"]) / -cfo, 1)  # na ile miesięcy starczy gotówki przy zużyciu z ostatniego roku
     if fx and kap and c.get("fcf") is not None:
         w["fcf"] = liczba(c["fcf"] * fx / kap * 100, 1)
     if ebitda is not None:
@@ -368,7 +504,7 @@ def wskazniki(c, waluty, kurs=None):
         if cfo is not None:
             w["gotowka_zysk"] = liczba(cfo / zysk * 100, 0)
             if cfo < 0.6 * zysk:
-                w["zysk_uwagi"].append("mało gotówki za tym zyskiem")
+                w["zysk_uwagi"].append("zysk słabo pokryty gotówką")
         if ebitda is not None and ebitda <= 0:
             w["zysk_uwagi"].append("zysk mimo ujemnej EBITDA")
         elif ebitda is not None and zysk > 1.05 * ebitda:
@@ -433,6 +569,8 @@ def rozpoznaj(tytul, tresc, spolka=""):
     """kupno / sprzedaż / program / nieustalone, liczba akcji, kwoty z walutą, kto. Gdy tekst nie jest jednoznaczny, nie zgaduje."""
     czysc = lambda x: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html_lib.unescape(x)))
     tresc = STOPKA.split(czysc(tresc))[0]
+    tresc = re.sub(r"(\d), (\d{3})(?= (?:ordinary )?(?:shares|aksjer)\b)", r"\1,\2", tresc)  # „38, 252 shares” to jedna liczba
+    tresc = re.sub(r"\b(GBP|EUR|USD) ?[£€$] ?(?=\d)", r"\1 ", re.sub(r"interested parties can subscribe", "", tresc, flags=re.I))
     t = czysc(f"{tytul}. ") + tresc
     k, s = bool(KUPNO.search(t)), bool(SPRZEDAZ.search(t))
     if PROGRAM.search(t):
@@ -468,31 +606,167 @@ def rozpoznaj(tytul, tresc, spolka=""):
     return ("kupno" if k else "sprzedaż"), sum(n for n, _ in zakupy) or None, [] if None in kwoty else kwoty, list(dict.fromkeys(kto)), t[:400]
 
 
-def insiderzy(pamiec, nauczone):
+# Część spółek wysyła transakcje insiderów w złej kategorii. Te komunikaty skaner znajduje po tytule.
+FRAZY_INSIDER = ("primary insider", "PDMR", "meldepliktig", "notification of trade", "share purchase", "primærinnsider", "close associate")
+NIE_INSIDER = re.compile(r"buy-?back|tilbakekjøp|egne aksjer|own shares|agreement|avtale|program|savings|spare", re.I)
+
+
+def spoza_kategorii(znane, od, do):
+    wynik = {}
+    for fraza in FRAZY_INSIDER:
+        q = urllib.parse.urlencode({"category": "", "issuer": "", "fromDate": od, "toDate": do, "market": "", "messageTitle": fraza})
+        for m in pobierz_json(f"{NEWSWEB}/v1/newsreader/list?{q}")["data"]["messages"]:
+            kat = {k.get("id") for k in m.get("category") or []}
+            wlasne = 1007 in kat and not re.search(r"primary insider|primærinnsider|PDMR", m["title"], re.I)  # spółka kupuje własne akcje
+            if m["messageId"] not in znane and 1102 not in kat and not wlasne and not NIE_INSIDER.search(m["title"]):
+                wynik[m["messageId"]] = {**m, "issuerSign": m["issuerSign"].strip()}
+    return list(wynik.values())
+
+
+def insiderzy(pamiec, nauczone, bledy):
     do = datetime.now().date()
-    od = do - timedelta(days=DNI_INSIDER)
-    wynik = []
+    od = pierwszy = do - timedelta(days=DNI_INSIDER)
+    wynik, komunikaty = [], []
     while od <= do:  # tygodniami, żeby lista nie została ucięta
         kon = min(od + timedelta(days=6), do)
         r = pobierz_json(f"{NEWSWEB}/v1/newsreader/list?category=1102&issuer=&fromDate={od}&toDate={kon}&market=&messageTitle=")
-        for m in r["data"]["messages"]:
-            if m.get("test") or m.get("correctedByMessageId"):
-                continue
-            mid, sym = str(m["messageId"]), m["issuerSign"]
-            for kod in m.get("markets") or []:
-                if kod in KODY:
-                    nauczone[sym] = KODY[kod]
-            if mid not in pamiec:
-                body = pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body") or ""
-                pamiec[mid] = {"tytul": m["title"], "tresc": body[:4000]}
-            rodzaj, ilosc, kwoty, kto, skrot = rozpoznaj(pamiec[mid]["tytul"], pamiec[mid]["tresc"], m["issuerName"])
-            wynik.append({"id": mid, "sym": sym, "spolka": m["issuerName"], "data": m["publishedTime"][:10],
-                          "rodzaj": rodzaj, "ilosc": ilosc, "wartosc": None, "kwoty": kwoty, "kto": kto, "tekst": skrot})
+        komunikaty += r["data"]["messages"]
         od = kon + timedelta(days=1)
+    try:
+        komunikaty += spoza_kategorii({m["messageId"] for m in komunikaty}, pierwszy, do)
+    except Exception as ex:
+        bledy.append(f"NewsWeb (insiderzy w innych kategoriach): {ex}")
+    for m in komunikaty:
+        if m.get("test") or m.get("correctedByMessageId"):
+            continue
+        mid, sym = str(m["messageId"]), m["issuerSign"]
+        for kod in m.get("markets") or []:
+            if kod in KODY:
+                nauczone[sym] = KODY[kod]
+        if mid not in pamiec:
+            body = pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body") or ""
+            pamiec[mid] = {"tytul": m["title"], "tresc": body[:4000]}
+        rodzaj, ilosc, kwoty, kto, skrot = rozpoznaj(pamiec[mid]["tytul"], pamiec[mid]["tresc"], m["issuerName"])
+        wynik.append({"id": mid, "sym": sym, "spolka": m["issuerName"], "data": m["publishedTime"][:10],
+                      "rodzaj": rodzaj, "ilosc": ilosc, "wartosc": None, "kwoty": kwoty, "kto": kto, "tekst": skrot})
     zywe = {w["id"] for w in wynik}
     for mid in [m for m in pamiec if m not in zywe]:
         del pamiec[mid]
     return bez_powtorek(sorted(wynik, key=lambda w: (w["data"], int(w["id"])), reverse=True))
+
+
+class Tabela(HTMLParser):
+    """Wiersze tabeli z wynikami rejestru."""
+    def __init__(self):
+        super().__init__()
+        self.naglowki, self.wiersze, self.komorka = [], [], None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.wiersze.append([])
+        elif tag in ("td", "th"):
+            self.komorka = []
+
+    def handle_data(self, dane):
+        if self.komorka is not None:
+            self.komorka.append(dane)
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self.komorka is not None:
+            x = " ".join("".join(self.komorka).split())
+            (self.naglowki if tag == "th" else self.wiersze[-1] if self.wiersze else []).append(x)
+            self.komorka = None
+
+
+FI_KOLUMNY = {"Publication date": "data", "Issuer": "spolka", "Person discharging managerial responsibilities": "kto", "Position": "rola", "Closely associated": "powiazana",
+              "Nature of transaction": "czyn", "Intrument type": "typ", "Instrument type": "typ", "ISIN": "isin", "Volume": "ile", "Price": "cena", "Currency": "waluta", "Status": "status"}
+FI_CZYNY = {"Acquisition": "kupno", "Disposal": "sprzedaż", "Pledging": "zastaw", "Allotment": "przydział", "Subscription": "zapisy na nowe akcje", "Gift": "darowizna",
+            "Gift - received": "otrzymana darowizna", "Gift - made": "darowizna", "Lending": "pożyczka akcji"}
+
+
+def rejestr_szwecja(nazwa, isin, od):
+    """Wiersze szwedzkiego rejestru dla jednej spółki, bez wpisów nieaktualnych i anulowanych."""
+    wynik = []
+    for strona in range(1, 6):
+        url = FI + "?" + urllib.parse.urlencode({"SearchFunctionType": "Insyn", "Utgivare": nazwa, "Publiceringsdatum.From": od, "button": "search", "Page": strona})
+        sprawdz_zgode(url)
+        p = Tabela()
+        p.feed(pobierz(url))
+        kol = {FI_KOLUMNY[n]: i for i, n in enumerate(p.naglowki) if n in FI_KOLUMNY}
+        dane = [w for w in p.wiersze if len(w) >= 14]
+        if dane and len(kol) < 12:
+            raise RuntimeError("zmienił się układ rejestru")
+        for w in dane:
+            x = {k: w[i] if i < len(w) else "" for k, i in kol.items()}
+            if x["isin"] == isin and x["status"] in ("", "Current", "Revised"):
+                d, m, r = x["data"].split("/")
+                wynik.append({**x, "data": f"{r}-{m}-{d}", "ile": float(x["ile"].replace(",", "")), "cena": float(x["cena"].replace(",", "") or 0)})
+        if len(dane) < 10:
+            break
+    return wynik
+
+
+def insiderzy_szwecja(znane, bledy):
+    """Transakcje insiderów szwedzkich spółek z Oslo. Jedna osoba, jeden dzień i jeden rodzaj to jeden wpis."""
+    od, wynik = str(datetime.now().date() - timedelta(days=DNI_INSIDER)), []
+    for s, nazwa in SZWECJA.items():
+        try:
+            wiersze = rejestr_szwecja(nazwa, rynek.ISIN.get(s), od)
+        except Exception as ex:
+            bledy.append(f"Szwedzki rejestr insiderów ({s}): {ex}")
+            continue
+        para = {(x["data"], x["ile"], x["cena"], x["czyn"]) for x in wiersze}
+        grupy = {}
+        for x in wiersze:
+            odwrotny = {"Acquisition": "Disposal", "Disposal": "Acquisition"}.get(x["czyn"])
+            zwykla = odwrotny and x["typ"] == "Share" and x["cena"] > 0 and (x["data"], x["ile"], x["cena"], odwrotny) not in para  # inaczej to przesunięcie
+            rodzaj = FI_CZYNY[x["czyn"]] if zwykla else "program"
+            grupy.setdefault((x["data"], x["kto"], rodzaj, x["czyn"]), []).append(x)
+        for i, ((data, kto, rodzaj, czyn), g) in enumerate(sorted(grupy.items(), reverse=True)):
+            ile = round(sum(x["ile"] for x in g))
+            if any(w["sym"] == s and w["rodzaj"] == rodzaj and w["ilosc"] == ile and abs((datetime.fromisoformat(w["data"]) - datetime.fromisoformat(data)).days) <= 7 for w in znane):
+                continue  # to samo jest już w NewsWeb
+            opis = "; ".join(f"{x['ile']:,.0f}".replace(",", " ") + (f" po {x['cena']:g} {x['waluta']}".replace(".", ",") if x["cena"] else "") for x in g[:6])
+            wynik.append({"id": f"fi-{s}-{data}-{i}", "sym": s, "spolka": g[0]["spolka"], "data": data, "rodzaj": rodzaj, "ilosc": ile, "wartosc": None,
+                          "kwoty": [[x["ile"] * x["cena"], x["waluta"]] for x in g] if rodzaj != "program" else [], "kto": [kto],
+                          "tekst": f"{kto} ({g[0]['rola']}{', osoba lub firma powiązana' if g[0]['powiazana'] == 'Yes' else ''}): {FI_CZYNY.get(czyn, czyn)}, akcje: {opis}. Szwedzki rejestr.",
+                          "url": FI + "?" + urllib.parse.urlencode({"SearchFunctionType": "Insyn", "Utgivare": nazwa, "Publiceringsdatum.From": data, "button": "search", "Page": 1})})
+    return wynik
+
+
+# CMB.TECH jest zarejestrowana w Belgii. Rejestr urzędu FSMA jest na licencji CC BY 4.0, a serwis prosi o 30 sekund przerwy.
+FSMA, BELGIA = "https://www.fsma.be", {"CMBTO": "158897"}  # symbol: numer spółki w rejestrze
+FSMA_POLA = ("Date of publication", "Notifying person", "Declarer Type", "Declarer Related Persons", "Issuer", "Instrument Type", "Instrument ISIN Code", "Transaction Type",
+             "Transaction Type Specifications", "Transaction Place", "Transaction Date", "Transaction Currency", "Transaction Quantity", "Transaction Price", "Transaction Amount", "Body")
+
+
+def insiderzy_belgia(bledy):
+    dzis, wynik = datetime.now().date(), []
+    for s, nr in BELGIA.items():
+        try:
+            url = f"{FSMA}/en/transaction-search?" + urllib.parse.urlencode({"issuer": nr, "date[min]": dzis - timedelta(days=DNI_INSIDER), "date[max]": dzis})
+            sprawdz_zgode(url)
+            time.sleep(20 * PRZERWA)
+            lista = pobierz(url)
+            if "Transactions" not in lista:
+                raise RuntimeError("zmienił się układ rejestru")
+            for sciezka in list(dict.fromkeys(re.findall(r'href="(/en/manager-transaction/[\w-]+)"', lista)))[:8]:
+                time.sleep(20 * PRZERWA)
+                slowa = [x for x in (" ".join(html_lib.unescape(w).split()) for w in re.sub(r"<[^>]+>", "\n", pobierz(FSMA + sciezka)).split("\n")) if x]
+                x = {p: slowa[slowa.index(p) + 1] for p in FSMA_POLA if p in slowa[:-1] and slowa[slowa.index(p) + 1] not in FSMA_POLA}
+                licz = lambda p: float(x.get(p, "0").replace(".", "").replace(",", "."))
+                d, m, r = x["Date of publication"].split("/")
+                ile, cena, typ = round(licz("Transaction Quantity")), licz("Transaction Price"), x.get("Transaction Type", "")
+                zwykla = x.get("Instrument Type") == "Share" and cena > 0 and "remuneration" not in x.get("Transaction Type Specifications", "")
+                rodzaj = "program" if not zwykla else "kupno" if typ.startswith("Purchase") else "sprzedaż" if typ.startswith("Sale") else "program"
+                kto = x.get("Declarer Related Persons") or x["Notifying person"]
+                wynik.append({"id": f"be-{sciezka.rsplit('/', 1)[1]}", "sym": s, "spolka": x.get("Issuer", s), "data": f"{r}-{m}-{d}", "rodzaj": rodzaj, "ilosc": ile or None, "wartosc": None,
+                              "kwoty": [[ile * cena, x["Transaction Currency"]]] if rodzaj != "program" else [], "kto": [kto],
+                              "tekst": f"{x['Notifying person']}: {rodzaj if rodzaj != 'program' else 'inna transakcja'}, akcje: " + f"{ile:,}".replace(",", " ") + (f". {x['Body'][:200]}" if x.get("Body") else "") + ". Belgijski rejestr FSMA.",
+                              "url": FSMA + sciezka})
+        except Exception as ex:
+            bledy.append(f"Belgijski rejestr insiderów ({s}): {type(ex).__name__}: {ex}")
+    return wynik
 
 
 def nazwisko(x):
@@ -758,8 +1032,18 @@ def z_brakami(*x):
     return None if all(v is None for v in x) else statistics.mean(0.5 if v is None else v for v in x)
 
 
+def po_korektach(w, d):
+    """Insiderzy i shorty (do 5 pkt) oraz kara za niepewny zysk i ryzyko emisji. Zwraca ocenę i wynik sprzed limitu, jeśli limit zadziałał."""
+    if w is None:
+        return None, None
+    w = max(0, min(100, round(w + max(-5, min(5, d["pkt_insider"] + d["pkt_short"])))))
+    if len(d["zysk_uwagi"]) == 1:
+        w = max(0, w - 5)
+    return (LIMIT_NIEPEWNY, w) if (len(d["zysk_uwagi"]) > 1 or d["ryzyko_emisji"]) and w > LIMIT_NIEPEWNY else (w, None)
+
+
 def ocena(d):
-    """Jakość, wycena, trend, dywidenda, cel, rewizja. Banki i inne finanse: tylko wskaźniki, które mają dla nich sens."""
+    """Jakość, wycena, trend i dywidenda. Banki i inne finanse: tylko wskaźniki, które mają dla nich sens."""
     y = d["dyw"]
     if d["bank"]:
         jakosc, wycena = sk(d["roe"], 4, 16), 0.0 if d["strata"] else sk(d["pe"], 18, 7)
@@ -770,14 +1054,19 @@ def ocena(d):
         wycena = z_brakami(0.0 if d["strata"] else sk(d["pe"], 30, 8), 0.0 if d["ebitda_ujemna"] else sk(d["ev"], 16, 4), sk(d["fcf"], 0, 12))
     if wycena is not None and d["prognoza"] is not None and d["prognoza"] <= -15:
         wycena /= 2  # tanio tylko na tle zysku, który ma spaść
+    elif wycena is not None and d["szczyt_cyklu"]:
+        wycena /= 2  # surowiec słabnie, a fundusze shortują albo insiderzy sprzedają
     czesci = {
         "jakosc": jakosc,
         "wycena": wycena,
         "trend": trend(d),
-        "dywidenda": None if y is None else skala(y, 0, 6) if y <= 10 else skala(y, 20, 10),
-        "cel": sk(d["cel"], 0, 40) if (d["analitycy"] or 0) >= MIN_ANALITYKOW else None,
-        "rewizja": sk(d["rewizja"], -10, 10),
+        # bez pokrycia: zero punktów, powyżej 10%: najwyżej połowa, bo zwykle nie jest trwała
+        "dywidenda": None if y is None else 0.0 if d["dyw_uwaga"] else skala(y, 0, 6) if y <= 10 else min(0.5, skala(y, 20, 10)),
     }
+    if d["szczyt_cyklu"] and czesci["dywidenda"] is not None:
+        czesci["dywidenda"] /= 2
+    dodatkowe = {**czesci, "cel": sk(d["cel"], 0, 40) if (d["analitycy"] or 0) >= MIN_ANALITYKOW else None, "rewizja": sk(d["rewizja"], -10, 10)}
+    d["warianty"] = {n: po_korektach(zloz({k: dodatkowe[k] for k in wagi}, wagi)[0], d)[0] for n, wagi in WARIANTY.items()}
     w, pokrycie = zloz(czesci, WAGI)
     d["czesci"] = {k: None if v is None else round(v * 100) for k, v in czesci.items()}
     d["wklad"] = None
@@ -786,14 +1075,20 @@ def ocena(d):
     waga, dod = sum(WAGI[k] for k, v in czesci.items() if v is not None), max(-5, min(5, d["pkt_insider"] + d["pkt_short"]))
     d["wklad"] = {**{k: round(100 * WAGI[k] * v / waga, 1) for k, v in czesci.items() if v is not None}, "sygnaly": dod}
     przed = w + dod
-    w = max(0, min(100, round(przed)))
-    if len(d["zysk_uwagi"]) == 1:
-        w = max(0, w - 5)
-    elif d["zysk_uwagi"] and w > LIMIT_NIEPEWNY:
-        d["ocena_bez_limitu"], w = w, LIMIT_NIEPEWNY
-    if d["zysk_uwagi"]:
+    w, bez_limitu = po_korektach(w, d)
+    if bez_limitu:
+        d["ocena_bez_limitu"] = bez_limitu
+    if d["zysk_uwagi"] or d["ryzyko_emisji"]:
         d["wklad"]["kara"] = round(w - max(0, min(100, przed)), 1)
     return w, pokrycie
+
+
+def braki(d):
+    """Których z najważniejszych wskaźników brakuje. Strata i ujemna EBITDA to wiedza, a nie brak danych."""
+    w = {"ROE": d["roe"], "P/E": 0 if d["strata"] else d["pe"], "trend": trend(d), "dywidenda": d["dyw"]}
+    if not d["finanse"]:
+        w.update({"dług": d["dlug"], "gotówka z działalności": d["kasa"], "EV/EBITDA": 0 if d["ebitda_ujemna"] else d["ev"], "wolna gotówka": d["fcf"]})
+    return [k for k, v in w.items() if v is None], len(w)
 
 
 def ocena_stara(d):
@@ -808,7 +1103,7 @@ def otworz_baze():
     b = sqlite3.connect(DANE / "historia.sqlite")
     b.execute("""CREATE TABLE IF NOT EXISTS dni(data TEXT, sym TEXT, kurs REAL, ocena REAL, stara REAL, cel_kr REAL,
         analitycy INT, pe REAL, ev REAL, fcf REAL, dlug REAL, dyw REAL, short REAL, obrot REAL, plynna INT, PRIMARY KEY(data, sym))""")
-    for kolumna, typ in (("wersja", "INT"), ("wklad", "TEXT")):
+    for kolumna, typ in (("wersja", "INT"), ("wklad", "TEXT"), ("z_analitykami", "REAL"), ("bez_trendu", "REAL")):
         if kolumna not in [k[1] for k in b.execute("PRAGMA table_info(dni)")]:
             b.execute(f"ALTER TABLE dni ADD COLUMN {kolumna} {typ}")
     stary = DANE / "historia.json"  # przejęcie historii z poprzedniej wersji
@@ -819,6 +1114,20 @@ def otworz_baze():
         b.commit()
         stary.rename(DANE / "historia.json.przeniesiona")
     return b
+
+
+def sprawdz_kompletnosc(b, spolki, dzis):
+    """Zatrzymuje skan, gdy danych jest dużo mniej niż ostatnio. Po tygodniu bez dobrego skanu przepuszcza, żeby strona nie stanęła na zawsze."""
+    dzien = b.execute("SELECT MAX(data) FROM dni WHERE data>=? AND wersja IS NOT NULL", (str(dzis - timedelta(days=7)),)).fetchone()[0]
+    if not dzien:
+        return
+    pola = ("pe", "ev", "fcf", "dlug")
+    bylo = b.execute("SELECT COUNT(*), COUNT(ocena), COUNT(pe)+COUNT(ev)+COUNT(fcf)+COUNT(dlug) FROM dni WHERE data=? AND wersja IS NOT NULL", (dzien,)).fetchone()
+    a = [d for d in spolki if d["swieza"]]
+    jest = (len(a), sum(d["ocena"] is not None for d in a), sum(d[p] is not None for d in a for p in pola))
+    for nazwa, x, y, prog in zip(("spółek ze świeżym kursem", "ocenionych spółek", "wskaźników finansowych"), jest, bylo, (MIN_SPOLEK, MIN_SPOLEK, MIN_WSKAZNIKOW)):
+        if y and 100 * x < prog * y:
+            raise SystemExit(f"Za mało danych: {x} {nazwa}, a w skanie z {dzien} było {y}. Na stronie zostaje poprzedni ranking.")
 
 
 def rewizje(b):
@@ -869,6 +1178,31 @@ def zwrot(h, dzien):
     return (float(od.iloc[-1]) / float(od.iloc[0]) - 1) * 100 if len(od) > 1 and od.iloc[0] else None
 
 
+def porownanie_metod(w):
+    """Dla każdej metody: wynik grupy najwyższych ocen i jej przewaga nad grupą najniższych."""
+    wynik = {}
+    for nazwa, i in (("glowna", 2), ("z_analitykami", 4), ("bez_trendu", 5)):
+        g = grupy_ocen(w, i)
+        a, z = (g[0]["srednia"], g[4]["srednia"]) if g else (None, None)
+        wynik[nazwa] = {"grupa1": a, "roznica": None if a is None or z is None else round(a - z, 1)}
+    return wynik
+
+
+def grupy_ocen(w, i_oceny=2):
+    """Pięć równych grup, od najwyższych ocen (1) do najniższych (5). Skład jest ustalony przed liczeniem wyników."""
+    sklad = sorted((v for v in w if v[i_oceny] is not None), key=lambda v: (-v[i_oceny], v[0]))
+    if len(sklad) < 50:
+        return None
+    wynik, n = [], len(sklad)
+    for i in range(5):
+        g = sklad[n * i // 5:n * (i + 1) // 5]
+        z = [v[1] for v in g if v[1] is not None]
+        wynik.append({"ile": len(g), "znane": len(z), "od": round(g[-1][i_oceny]), "do": round(g[0][i_oceny]),
+                      "srednia": round(statistics.mean(z), 1) if len(z) * 5 >= len(g) * 4 else None,
+                      "mediana": round(statistics.median(z), 1) if len(z) * 5 >= len(g) * 4 else None})
+    return wynik
+
+
 def sprawdzian(b, hist):
     """Średni wynik top 10 na tle średniej wszystkich płynnych spółek z tego samego dnia.
     Skład top 10 jest ustalany przed liczeniem wyników. Brak danych jest pokazywany, nie zastępowany kolejną spółką."""
@@ -879,7 +1213,7 @@ def sprawdzian(b, hist):
         if not dzien:
             continue
         w, znikle, wersja = [], 0, 0
-        for s, k, o, st, we in b.execute("SELECT sym,kurs,ocena,stara,wersja FROM dni WHERE data=? AND plynna=1", (dzien,)).fetchall():
+        for s, k, o, st, we, wa, wt in b.execute("SELECT sym,kurs,ocena,stara,wersja,z_analitykami,bez_trendu FROM dni WHERE data=? AND plynna=1", (dzien,)).fetchall():
             if zbedny(s) or not k:
                 continue
             wersja = max(wersja, we or 0)
@@ -888,17 +1222,20 @@ def sprawdzian(b, hist):
                 ost = b.execute("SELECT kurs,data FROM dni WHERE sym=? AND kurs IS NOT NULL ORDER BY data DESC LIMIT 1", (s,)).fetchone()
                 if ost[1] < str(dzis - timedelta(days=10)):  # od ponad 10 dni bez kursu: zniknęła z giełdy, liczy się ostatni kurs
                     r, znikle = (ost[0] / k - 1) * 100, znikle + 1
-            w.append((s, r, o, st))
+            w.append((s, r, o, st, wa, wt))
 
         def top(i):
             sklad = sorted((v for v in w if v[i] is not None), key=lambda v: -v[i])[:10]
             znane = [v[1] for v in sklad if v[1] is not None]
-            return (round(statistics.mean(znane), 1) if len(sklad) == 10 and len(znane) >= 8 else None), len(znane), [v[0] for v in sklad]
+            pelny = len(sklad) == 10 and len(znane) >= 8
+            return (round(statistics.mean(znane), 1) if pelny else None), len(znane), [v[0] for v in sklad], round(statistics.median(znane), 1) if pelny else None
         znane = [v[1] for v in w if v[1] is not None]
         if znane:
-            (n, ile, sp), (st, _, _) = top(2), top(3)
-            wynik.append({"od": dzien, "nowy": n, "stary": st, "rynek": round(statistics.mean(znane), 1), "spolki": sp, "znikle": znikle,
-                          "ile": ile, "wersja": wersja})
+            (n, ile, sp, med), (st, _, _, _) = top(2), top(3)
+            wynik.append({"od": dzien, "nowy": n, "po_kosztach": None if n is None else round(n - 2 * KOSZT, 1), "mediana": med, "stary": st,
+                          "obx": zwrot(INDEKS["obx"], dzien) if "obx" in INDEKS and INDEKS["obx"].index[0].date() <= datetime.fromisoformat(dzien).date() else None,
+                          "rynek": round(statistics.mean(znane), 1), "rynek_mediana": round(statistics.median(znane), 1), "spolki": sp,
+                          "znikle": znikle, "ile": ile, "wersja": wersja, "grupy": grupy_ocen(w), "metody": porownanie_metod(w)})
     return wynik
 
 
@@ -930,10 +1267,11 @@ def main():
     print("Transakcje insiderów...", flush=True)
     pam, ins = wczytaj("newsweb.json", {}), []
     try:
-        ins = insiderzy(pam, nauczone)
+        ins = insiderzy(pam, nauczone, bledy)
         zapisz(DANE / "rynki.json", nauczone)
     except Exception as ex:
         bledy.append(f"NewsWeb (insiderzy): {ex}")
+    ins = sorted(ins + insiderzy_szwecja(ins, bledy) + insiderzy_belgia(bledy), key=lambda w: w["data"], reverse=True)
     zapisz(DANE / "newsweb.json", pam)
 
     nowe_akcje, krotkie = {}, None
@@ -969,7 +1307,10 @@ def main():
     debiut = {n["sym"]: n["data"] for n in nowe if n["typ"] == "debiut"}
 
     print("Surowce i waluty...", flush=True)
-    towary = surowce(bledy) + losos(bledy) + prad(bledy)
+    towary = surowce(bledy) + waluty_nb(bledy) + losos(bledy) + prad(bledy)
+    for x in towary:
+        x["slabnie"] = x["sym"] in SLABNIE and x.get("wobec_roku") is not None and x["wobec_roku"] <= -SLABNIE[x["sym"]]
+    towar = {x["sym"]: x for x in towary}
 
     print("Dane finansowe i cele analityków, to potrwa kilka minut...", flush=True)
     kolej = sorted(hist, key=lambda s: (s not in moje, -(yahoo.get(s, {}).get("marketCap") or 0)))
@@ -977,12 +1318,14 @@ def main():
     zapisz(DANE / "fundamenty.json", cele)
     waluty = kursy_walut({c.get("waluta") for c in cele.values()} | {w for t in ins for _, w in t["kwoty"]}, bledy)
     policz_wartosci(ins, waluty)
+    nowych = rozwodnienie(sorted(set(nowe_akcje) & set(hist)), pelna, bledy)
     dawne_cele = rewizje(baza)
 
     kupno = {}
     for t in ins:
         if t["rodzaj"] == "kupno":
             kupno.setdefault(t["sym"], []).append(t)
+    sprzedaz = {t["sym"] for t in ins if t["rodzaj"] == "sprzedaż" and (t["wartosc"] or 0) >= 1_000_000}
     spolki, wykresy = [], {x["sym"]: x.pop("wykres") for x in towary}
     for s in symbole:
         if s not in hist:
@@ -995,27 +1338,35 @@ def main():
             raport = q.get("earningsTimestampStart") or q.get("earningsTimestamp")
             raport = str(datetime.fromtimestamp(raport).date()) if raport else None
             exdyw = str(datetime.fromtimestamp(c["exdyw"], timezone.utc).date()) if c.get("exdyw") else None
-            branza = c.get("branza")
+            branza = BRANZE.get(s, c.get("branza"))
             d.update({
-                "sym": s, "nazwa": q.get("longName") or q.get("shortName") or s, "rynek": r, "ask": rynek.ask(s, r, dzis),
+                "sym": s, "rytm": rytm_dywidendy(pelna[s], dzis), "nazwa": q.get("longName") or q.get("shortName") or s, "rynek": r, "isin": isin, "ask": rynek.ask(s, r, dzis),
                 "branza": branza, "sektor": c.get("sektor"), "kap": liczba(q.get("marketCap") or c.get("kap"), 0),
                 "cykl": None if not branza else bool(re.search(r"marine|shipping|oil|gas", branza, re.I)),
                 **wskazniki({**c, "kap": q.get("marketCap") or c.get("kap")}, waluty, d["kurs"]), "analitycy": c.get("ile"), "srednia": c.get("srednia"),
                 "cel_kr": c.get("cel"), "cel_min": c.get("min"), "cel_max": c.get("max"),
                 "cel": liczba((c["cel"] / d["kurs"] - 1) * 100, 1) if c.get("cel") and d["kurs"] else None,
                 "rewizja": liczba((c["cel"] / dawne_cele[s] - 1) * 100, 1) if c.get("cel") and dawne_cele.get(s) else None,
-                "insider_kupno": len(kupno.get(s, [])), "forum": ruch.get(s), "emisja": nowe_akcje.get(s),
+                "insider_kupno": len(kupno.get(s, [])), "forum": ruch.get(s), "emisja": nowe_akcje.get(s), "nowych": nowych.get(s),
                 "short": None if krotkie is None or not isin else krotkie.get(isin, {"teraz": 0, "zmiana": 0, "data": None, "kto": []}),
                 "raport": raport if raport and raport >= str(dzis) else None,
                 "exdyw": exdyw if exdyw and exdyw >= str(dzis - timedelta(days=5)) else None,
+                "okres": str(datetime.fromtimestamp(c["okres"], timezone.utc).date()) if c.get("okres") else None,
                 "debiut": debiut.get(s), "plynna": bool(d["obrot"] and d["obrot"] >= MIN_OBROT), "moja": s in moje,
                 "swieza": d["data"] >= str(dzis - timedelta(days=10)),
             })
             d["dyw_uwaga"] = bool((d["dyw"] or 0) >= 5 and (
                 (d["wyplata"] or 0) > 100 or (d["fcf"] is not None and d["fcf"] < 0) or d["dyw"] > 50))
+            zrodlo = towar.get(surowiec_spolki(s, branza))
+            d["surowiec"] = {"sym": zrodlo["sym"], "nazwa": zrodlo["nazwa"], "zmiana": zrodlo["wobec_roku"]} if zrodlo and zrodlo.get("slabnie") else None
+            d["szczyt_cyklu"] = bool(d["surowiec"] and (s in sprzedaz or (d["short"] or {}).get("zmiana", 0) >= 0.5))
+            d["ryzyko_emisji"] = bool((d["zapas"] is not None and d["zapas"] < MIN_ZAPAS) or ((d["nowych"] or 0) >= DUZO_AKCJI and d["fcf"] is not None and d["fcf"] < 0))
             d["pkt_insider"], d["pkt_short"] = pkt_insider(kupno.get(s, []), d, wykresy[s]), pkt_short(d["short"])
             d["ocena"], d["pokrycie"] = ocena(d)
             d["stara"] = ocena_stara(d)
+            d["stary_raport"] = bool(d["okres"] and d["okres"] < str(dzis - timedelta(days=STARY_RAPORT)))
+            d["braki"], d["wskaznikow"] = braki(d)
+            d["niepelne"] = len(d["braki"]) * 3 > d["wskaznikow"]
             spolki.append(d)
         except Exception as ex:  # błąd jednej spółki nie zatrzymuje całego skanu
             wykresy.pop(s, None)
@@ -1026,31 +1377,47 @@ def main():
     for d in spolki:
         d["udzial"] = round(100 * wart[d["sym"]] / sum(wart.values()), 1) if d["sym"] in wart else None
 
+    sprawdz_kompletnosc(baza, spolki, dzis)
     test = sprawdzian(baza, pelna)
     wklady = {d["sym"]: d.get("wklad") for d in spolki}
     oceny_od = zmiany_ocen(baza, spolki, dzis)
-    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja,wklad)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja,wklad,z_analitykami,bez_trendu)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
         (str(dzis), d["sym"], d["kurs"], d["ocena"], d["stara"], d["cel_kr"], d["analitycy"], d["pe"], d["ev"], d["fcf"], d["dlug"],
          d["dyw"], d["short"]["teraz"] if d["short"] else None, d["obrot"], int(d["plynna"]), WERSJA_OCENY,
-         json.dumps(wklady[d["sym"]]) if wklady[d["sym"]] else None) for d in spolki if d["swieza"]])
+         json.dumps(wklady[d["sym"]]) if wklady[d["sym"]] else None, *(d["warianty"][n] for n in ("z_analitykami", "bez_trendu"))) for d in spolki if d["swieza"]])
     baza.execute("UPDATE dni SET wklad=NULL WHERE data<?", (str(dzis - timedelta(days=14)),))  # potrzebne tylko do wyjaśnienia zmian z tygodnia
     baza.commit()
     oceny = historia_ocen(baza, dzis)
+    for d in spolki:
+        d.pop("warianty", None)
+    ile_dni, od_dnia = baza.execute("SELECT COUNT(DISTINCT data), MIN(data) FROM dni WHERE wersja=?", (WERSJA_OCENY,)).fetchone()
     baza.close()
 
     brak = sorted(set(rynek.WSZYSTKIE) - {d["sym"] for d in spolki})
     if brak:
         bledy.append(f"Brak kursu w Yahoo ({len(brak)}): " + ", ".join(brak))
-    zapisz(WWW / "wykresy.json", wykresy)
+    # trzecia liczba w punkcie wykresu to średnia z 200 dni, liczona z dwóch lat kursów
+    srednie = {}
+    for s in {d["sym"] for d in spolki}:
+        sr = pelna[s]["Close"].rolling(200).mean().dropna()
+        srednie[s] = {str(d.date()): liczba(float(v)) for d, v in sr.items()}
+    zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
     zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins,
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI,
-                               "min_analitykow": MIN_ANALITYKOW, "wersja": WERSJA_OCENY, "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
+                               "min_analitykow": MIN_ANALITYKOW, "historia": {"dni": ile_dni, "od": od_dnia}, "wersja": WERSJA_OCENY, "koszt": KOSZT, "min_zapas": MIN_ZAPAS,
+                               "tryb": {"schedule": "automatyczny", "workflow_dispatch": "ręczny"}.get(os.environ.get("GITHUB_EVENT_NAME")),
+                               "oczekiwane": len(set(symbole) - {n["sym"] for n in nowe if n["typ"] == "wkrotce"}), "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
+    print(f"Szwedzki rejestr: {sum(t['id'].startswith('fi-') for t in ins)} wpisów, belgijski: {sum(t['id'].startswith('be-') for t in ins)}")
     print(f"Zakupy insiderów: {sum(t['rodzaj'] == 'kupno' for t in ins)}, spółki kupowane przez kilka osób: "
           f"{sum(len(x['osoby']) > 1 for x in skupiska(ins, wykresy))}, zmiany shortów: "
           f"{sum(bool(d['short'] and abs(d['short']['zmiana']) >= 0.1) for d in spolki)}, oceny porównane z: {oceny_od or 'brak historii'}")
+    print("Surowce na tle roku: " + ", ".join(f"{x['nazwa']} {x['wobec_roku']}%{' SŁABNIE' if x['slabnie'] else ''}" for x in towary if x["sym"] in SLABNIE))
+    print(f"Ostrzeżenia: surowiec słabnie {sum(bool(d['surowiec']) for d in spolki)}, mało gotówki "
+          f"{sum(d['zapas'] is not None and d['zapas'] < MIN_ZAPAS for d in spolki)}, niepełne dane {sum(d['niepelne'] for d in spolki)}, "
+          f"stary raport {sum(d['stary_raport'] for d in spolki)}, bez daty raportu {sum(not d['okres'] for d in spolki)}")
     for b in bledy[:15]:
         print("Uwaga:", b[:200])
 
