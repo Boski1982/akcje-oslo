@@ -173,9 +173,12 @@ def z_historii(h):
 RDZENIE = {s.rstrip("O") for s in rynek.WSZYSTKIE}
 
 
+POTWIERDZONE = set()  # nowe symbole potwierdzone komunikatem giełdy, więc na pewno nie są drugim notowaniem
+
+
 def zbedny(s):
     """Obligacje (BNB95-PRO) i drugie notowania tych samych spółek (DNBO obok DNB, stare HUGOO)."""
-    return s not in rynek.WSZYSTKIE and ("-" in s or s == "HUGOO" or (s.endswith("O") and s.rstrip("O") in RDZENIE))
+    return s not in rynek.WSZYSTKIE | POTWIERDZONE and ("-" in s or s == "HUGOO" or (s.endswith("O") and s.rstrip("O") in RDZENIE))
 
 
 def surowce(bledy):
@@ -425,6 +428,114 @@ def emisje():
     return wynik
 
 
+# ---------- Nowe na giełdzie ----------
+FRAZY = [("admission to trading", 365), ("first day of trading", 365), ("first trading day", 365),  # fraza w tytule, ile dni wstecz
+         ("to list", 120), ("contemplated", 90), ("initial public offering", 90)]
+NIE_AKCJE = re.compile(r"\bbonds?\b|obligasjon|\bnotes\b|certificate|sertifikat|commercial paper|warrant|preferred|voting rights|"
+                       r"subscription right|exclusive|split|new shares|delist|\bETF\b", re.I)
+WNIOSEK = re.compile(r"received application for admission to trading( as a transfer from .+?)?(?:\s*[-–]\s*|\s+)(.+)$", re.I)
+DECYZJA = re.compile(r"decision on admission to trading\s*[-–]?\s*(.+)$", re.I)
+PIERWSZY = re.compile(r"first (?:day of trading|trading day)", re.I)
+ZAPOWIEDZ = re.compile(r"(?:contemplated|intention|intends?|plans?|planned|terms for the).*(?:\blist(?:ing)?\b|admission|initial public offering)", re.I)
+LISTA_Z_DNIA = "2026-12-23"  # data listy w rynek.py; starsze komunikaty jej nie zmieniają
+PRZENOSINY = re.compile(r"share exchange|redomicil|name change|change of name", re.I)
+WAZNE_DNI = {"Zapowiedź": 90, "Wniosek": 45, "Zgoda giełdy": 45}  # po tylu dniach bez debiutu wpis znika
+
+
+def rynek_z_tytulu(tytul):
+    m = re.search(r"Euronext (Growth|Expand)|(?:Euronext )?(Oslo Børs)(?! [-–])", tytul)
+    return None if not m else m[1] or m[2]
+
+
+def skrot_nazwy(n):
+    n = re.sub(r"\(.*?\)|[.,]", "", n).lower().strip()
+    return re.sub(r"(?:\s+(?:asa|as|ab|ltd|limited|plc|corp|corporation|sa|nv|a/s|se))+$", "", n).strip()
+
+
+def komunikaty_o_debiutach(bledy, nauczone):
+    """Wnioski, zgody, zapowiedzi i pierwsze dni notowań z NewsWeb, pogrupowane według spółki."""
+    do, wszystkie = datetime.now().date(), {}
+    for fraza, dni in FRAZY:
+        q = urllib.parse.urlencode({"category": "", "issuer": "", "fromDate": do - timedelta(days=dni), "toDate": do, "market": "",
+                                    "messageTitle": fraza}, quote_via=urllib.parse.quote)
+        r = pobierz_json(f"{NEWSWEB}/v1/newsreader/list?{q}")["data"]
+        if r.get("overflow"):
+            bledy.append(f"NewsWeb: lista „{fraza}” jest ucięta, może brakować debiutu")
+        for m in r["messages"]:
+            if not m.get("test") and not m.get("correctedByMessageId"):
+                wszystkie[m["messageId"]] = m
+    zdarzenia, symbol_nazwy = [], {}
+    for m in sorted(wszystkie.values(), key=lambda m: m["publishedTime"]):
+        tytul, sym = re.sub(r"\s+", " ", m["title"]).strip(), m["issuerSign"].strip()
+        rynki = [KODY[k] for k in m.get("markets") or [] if k in KODY]
+        if NIE_AKCJE.search(tytul) or sym.endswith("_OLD") or (m.get("markets") and not rynki):
+            continue
+        sym = None if sym == "-" else sym
+        w, d = WNIOSEK.search(tytul), DECYZJA.search(tytul)
+        if w:
+            etap, nazwa = "Wniosek", w[2]
+        elif d:
+            etap, nazwa = "Zgoda giełdy", d[1]
+        elif PIERWSZY.search(tytul) and sym:
+            etap, nazwa = "Pierwszy dzień", m["issuerName"]
+        elif ZAPOWIEDZ.search(tytul):
+            etap, nazwa = "Zapowiedź", m["issuerName"] if sym else re.split(r"\s[-–]\s|:\s", tytul)[0]
+        else:
+            continue
+        if sym:
+            symbol_nazwy[skrot_nazwy(nazwa)] = symbol_nazwy[skrot_nazwy(m["issuerName"])] = sym
+        z_tytulu = rynek_z_tytulu(re.sub(r"^Euronext Oslo Børs [-–] ", "", tytul))
+        zdarzenia.append({"sym": sym, "nazwa": nazwa.strip(), "etap": etap, "data": m["publishedTime"][:10], "id": str(m["messageId"]), "tytul": tytul,
+                          "rynek": z_tytulu if etap in ("Zapowiedź", "Pierwszy dzień") and z_tytulu else (rynki or [z_tytulu])[0],
+                          "przenosiny": bool(w and w[1]) or bool(PRZENOSINY.search(tytul))})
+    spolki = {}
+    for z in zdarzenia:
+        klucz = z["sym"] or symbol_nazwy.get(skrot_nazwy(z["nazwa"])) or skrot_nazwy(z["nazwa"])
+        spolki.setdefault(klucz, []).append(z)
+        if z["sym"] and z["etap"] in ("Zgoda giełdy", "Pierwszy dzień"):
+            if z["data"] >= str(do - timedelta(days=60)):
+                POTWIERDZONE.add(z["sym"])
+            if z["rynek"] and (z["sym"] not in rynek.WSZYSTKIE or z["etap"] == "Pierwszy dzień" and z["data"] > LISTA_Z_DNIA):
+                nauczone[z["sym"]] = z["rynek"]
+    return spolki
+
+
+def nowe_na_gieldzie(spolki, pelna, nauczone):
+    """Dzieli komunikaty na zapowiedzi, debiuty z ostatniego roku i zmiany rynku. Spółka z dawną historią kursu nie jest debiutem."""
+    dzis, wynik = datetime.now().date(), []
+    rok_temu, etapy = str(dzis - timedelta(days=365)), []
+    for z in spolki.values():  # przerwa ponad 100 dni to osobna sprawa, np. debiut w marcu i zmiana rynku w listopadzie
+        for x in z:
+            if x is z[0] or (datetime.fromisoformat(x["data"]) - datetime.fromisoformat(etapy[-1][-1]["data"])).days > 100:
+                etapy.append([])
+            etapy[-1].append(x)
+    for z in etapy:
+        ost, sym = z[-1], next((x["sym"] for x in reversed(z) if x["sym"]), None)
+        h = pelna.get(sym)
+        notowana_od = str(h.index[0].date()) if h is not None else None
+        # kurs istniał już wcześniej (albo spółka jest na liście i nie wiemy, od kiedy): to zmiana rynku lub nazwy
+        dawna = bool(notowana_od and notowana_od < str(datetime.fromisoformat(z[0]["data"]).date() - timedelta(days=3)))
+        pierwsze = [x for x in z if x["etap"] == "Pierwszy dzień"]
+        w = {"sym": sym, "nazwa": ost["nazwa"], "id": ost["id"], "etap": ost["etap"],
+             "rynek": next((x["rynek"] for x in reversed(z) if x["rynek"]), None), "data": ost["data"], "kurs": None, "zmiana": None, "kurs_od": None}
+        if dawna or any(x["przenosiny"] for x in z):
+            formalne = [x for x in z if x["etap"] != "Zapowiedź"]
+            if h is not None and formalne and (pierwsze or any(x["przenosiny"] for x in z)) and formalne[-1]["data"] >= rok_temu:
+                wynik.append({**w, "typ": "zmiana", "id": formalne[-1]["id"], "data": formalne[-1]["data"],
+                              "rynek": pierwsze[-1]["rynek"] if pierwsze else rynek.rynek(sym, nauczone)})
+        elif pierwsze or notowana_od:
+            od = pierwsze[0]["data"] if pierwsze else notowana_od
+            if od >= rok_temu and (h is not None or od >= str(dzis - timedelta(days=14))):  # stare i bez kursu: już nie jest notowana
+                if h is not None and len(h):
+                    k = h["Close"]
+                    w["kurs"], w["zmiana"] = liczba(k.iloc[-1]), liczba((float(k.iloc[-1]) / float(k.iloc[0]) - 1) * 100, 1) if len(k) > 1 else None
+                    w["kurs_od"] = notowana_od if notowana_od > str(datetime.fromisoformat(od).date() + timedelta(days=7)) else None
+                wynik.append({**w, "typ": "debiut", "etap": "Notowana", "data": od, "id": (pierwsze or z)[0]["id"]})
+        elif ost["data"] >= str(dzis - timedelta(days=WAZNE_DNI[ost["etap"]])):
+            wynik.append({**w, "typ": "wkrotce"})
+    return sorted(wynik, key=lambda x: x["data"], reverse=True)
+
+
 # ---------- Krótkie pozycje ----------
 def shorty():
     """Suma jawnych krótkich pozycji (od 0,5% kapitału) teraz i 30 dni temu, według ISIN."""
@@ -628,13 +739,20 @@ def main():
             else:
                 bledy.append("Sekret MOJE_AKCJE ma zły zapis. Wzór: PUBLI=100, FRO=5")
 
+    print("Nowe na giełdzie...", flush=True)
+    debiuty = {}
+    try:
+        debiuty = komunikaty_o_debiutach(bledy, nauczone)
+    except Exception as ex:
+        bledy.append(f"NewsWeb (nowe na giełdzie): {ex}")
+
     print("Lista spółek z Yahoo...", flush=True)
     try:
         yahoo = {s: q for s, q in lista_yahoo().items() if not zbedny(s)}
     except Exception as ex:
         yahoo = {}
         bledy.append(f"Lista wskaźników Yahoo: {ex}")
-    symbole = sorted(rynek.WSZYSTKIE | set(yahoo))
+    symbole = sorted(rynek.WSZYSTKIE | set(yahoo) | POTWIERDZONE)
 
     print("Transakcje insiderów...", flush=True)
     pam, ins = wczytaj("newsweb.json", {}), []
@@ -673,6 +791,9 @@ def main():
     hist = {s: x for s, x in ((s, h[[d.date() >= rok_temu for d in h.index]]) for s, h in pelna.items()) if len(x)}
     if len(hist) < 50:
         raise SystemExit(f"Yahoo zwróciło tylko {len(hist)} spółek. Poprzedni raport zostaje bez zmian.")
+
+    nowe = nowe_na_gieldzie(debiuty, pelna, nauczone)
+    debiut = {n["sym"]: n["data"] for n in nowe if n["typ"] == "debiut"}
 
     print("Surowce i waluty...", flush=True)
     towary = surowce(bledy) + losos(bledy) + prad(bledy)
@@ -713,7 +834,7 @@ def main():
                 "short": None if krotkie is None or not isin else krotkie.get(isin, {"teraz": 0, "zmiana": 0, "data": None, "kto": []}),
                 "raport": raport if raport and raport >= str(dzis) else None,
                 "exdyw": exdyw if exdyw and exdyw >= str(dzis - timedelta(days=5)) else None,
-                "plynna": bool(d["obrot"] and d["obrot"] >= MIN_OBROT), "moja": s in moje,
+                "debiut": debiut.get(s), "plynna": bool(d["obrot"] and d["obrot"] >= MIN_OBROT), "moja": s in moje,
                 "swieza": d["data"] >= str(dzis - timedelta(days=10)),
             })
             d["dyw_uwaga"] = bool((d["dyw"] or 0) >= 5 and (
@@ -743,7 +864,7 @@ def main():
     if brak:
         bledy.append(f"Brak kursu w Yahoo ({len(brak)}): " + ", ".join(brak))
     zapisz(WWW / "wykresy.json", wykresy)
-    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "insiderzy": ins,
+    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "wersja": WERSJA_OCENY, "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
