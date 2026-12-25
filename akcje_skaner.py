@@ -355,35 +355,95 @@ def wskazniki(c, waluty, kurs=None):
 
 
 # ---------- Insiderzy ----------
-ILE = r"(\d{1,3}(?:[ \u00a0,.]\d{3})+|\d+)"
-CENA = r"(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)"
+ILE = r"(?<![\d.,])(\d{1,3}(?:[ \u00a0,.]\d{3})+|\d+)"
+WALUTA = r"(NOK|kroner|kr\.?|USD|US\$|EUR|GBP|SEK|DKK)"
+CENA = r"(\d{1,3}(?:,\d{3})+\.\d+|\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)"
 PROGRAM = re.compile(r"opsjon|option|incentive|insentiv|program|tildel|allocat|grant|award|bonus|vederlag|godtgj|"
                      r"remuneration|private placement|rettet emisjon|subscri|tegn(?:et|ing)|lend|utlån|låneavtale|"
-                     r"dividend|utbytte|gift|gave|internal|intern |transferred|overfør|ansatte|employees|merger|fusjon", re.I)
+                     r"dividend|utbytte|gift|gave|internal|intern |transferred|overfør|ansatte|employees|merger|fusjon|discount|rabatt", re.I)
 KUPNO = re.compile(r"kjøpt|kjøper|kjøp av|purchase[ds]?|acquired|bought|buys", re.I)
 SPRZEDAZ = re.compile(r"\bsolgt|\bselger|\bsalg av|\bsold\b|\bsells\b|\bsale of|disposed", re.I)
+CZYN_KUPNO = re.compile(r"kjøpt|kjøper|purchased|purchases|acquired|bought|buys", re.I)
+CZYN_SPRZEDAZ = re.compile(r"\bsolgt|\bselger|\bsold\b|\bsells\b|disposed", re.I)
+SZTUKI = re.compile(ILE + r"(?:[ \u00a0]+[^\s\d,.;]+){0,3}?[ \u00a0]+(?:[^\s\d]*aksjer|shares|equity certificates|egenkapitalbevis)\b", re.I)
+KURS = re.compile(rf"\b{WALUTA}[ \u00a0]?{CENA}|{CENA}[ \u00a0]?{WALUTA}\b", re.I)
+STOPKA = re.compile(r"This information (?:is subject|has been submitted|was submitted)|Denne (?:opplysningen|informasjonen) er|Disse opplysningene er|"
+                    r"Contact|Kontakt|For (?:further|more|additional|ytterligere|mer) in|\b(?:About|ABOUT) (?:us|the|[A-ZÆØÅ])|\bOm (?:selskapet|[A-ZÆØÅ])|DISCLOSURE REGULATION")
+# wyrazy, które nie są częścią nazwiska
+NIE_NAZWISKO = set("""asa as ab plc ltd limited holding holdings invest group capital advisory aps norway norge oslo bermuda hamilton sandnes asker board director directors
+company chief officer vice president senior executive chairman chairperson chair chairwoman deputy employee representative member head of finance manager country managing mandatory notification notice
+primary insider insiders exchange stock euronext børs growth market abuse regulation class ordinary shares share details report transactions transaction trade trades the an on
+following after his her mr ms mrs dr ceo cfo coo cio cto cco chro svp evp vp pdmr pdmrs pca nyse nasdaq ose isin nok usd eur ticker code managers cet form krt mar article
+january february march april may june july august september october november december januar februar mars mai juni juli oktober desember
+styret styremedlem primærinnsider konsernsjef energi shipping maritime protection people organization engineering commercial investment non independent securities reference through etter kristelig meldepliktig handel for
+name reason person reporting position status initial issuer lei nature price volume aggregated date place in by has today was and
+development sales marketing operations legal general counsel corporate communication affairs spain uk ireland baltic nordics""".split())
+SLOWO = r"[A-ZÆØÅÖÄÉÜ](?:[\w'’\-]+|\.)"
+NAZWISKO = re.compile(rf"{SLOWO}(?:[ \u00a0]+(?:(?:von|van|de|du|der|af)[ \u00a0]+)?{SLOWO}){{1,4}}")
 
 
-def rozpoznaj(tytul, tresc):
-    """kupno / sprzedaż / program / nieustalone. Gdy tekst nie jest jednoznaczny, nie zgaduje."""
-    t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html_lib.unescape(f"{tytul}. {tresc}")))
-    t = re.split(r"This information is subject|Denne opplysningen er|Disse opplysningene er|Contact", t)[0]
+def liczba_z(x):
+    x = re.sub(r"[ \u00a0]", "", x)
+    return float(x.replace(",", "") if re.search(r",\d{3}\.", x) else x.replace(",", "."))
+
+
+def osoby(t, spolka):
+    """Możliwe nazwiska z tekstu, bez nazw firm, tytułów i miejsc."""
+    obce = NIE_NAZWISKO | {w.lower() for w in re.findall(r"[\w'’\-]+", spolka)}
+    wynik = []
+    for m in NAZWISKO.finditer(t):
+        if re.match(r"[ \u00a0]*(?:ASA|AS|A/S|AB|ApS|Ltd|Limited|plc|LLC|Inc)\b", t[m.end():]):
+            continue  # nazwa firmy
+        czesci, ciag = re.split(r"[ \u00a0]+", m[0]), []
+        if czesci[-1].rstrip(".").lower() in ("as", "asa", "ltd", "limited", "aps", "ab", "plc"):
+            continue
+        for w in czesci + [""]:
+            if w and w.rstrip(".").lower() not in obce:
+                ciag.append(w)
+            else:
+                if len(ciag) > 1 or (len(ciag) == 1 and re.search(rf"\bM(?:r|s|rs)\.? {re.escape(ciag[0])}", m[0])):
+                    wynik.append((m.start(), " ".join(ciag)))
+                ciag = []
+    return wynik
+
+
+def rozpoznaj(tytul, tresc, spolka=""):
+    """kupno / sprzedaż / program / nieustalone, liczba akcji, kwoty z walutą, kto. Gdy tekst nie jest jednoznaczny, nie zgaduje."""
+    czysc = lambda x: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html_lib.unescape(x)))
+    tresc = STOPKA.split(czysc(tresc))[0]
+    t = czysc(f"{tytul}. ") + tresc
     k, s = bool(KUPNO.search(t)), bool(SPRZEDAZ.search(t))
     if PROGRAM.search(t):
-        rodzaj = "program"
-    elif k != s:
-        rodzaj = "kupno" if k else "sprzedaż"
-    else:
-        rodzaj = "nieustalone"
-    ilosc = wartosc = None
-    if rodzaj in ("kupno", "sprzedaż"):
-        sztuki = re.findall(ILE + r" (?:shares|aksjer)", t, re.I)
-        ceny = re.findall(r"(?:NOK|kr\.?|kurs(?: på)?) ?" + CENA, t, re.I)
-        if sztuki:
-            ilosc = int(re.sub(r"\D", "", sztuki[0]))
-        if ilosc and len(set(ceny)) == 1:
-            wartosc = round(ilosc * float(re.sub(r"[ \u00a0]", "", ceny[0]).replace(",", ".")))
-    return rodzaj, ilosc, wartosc, t[:400]
+        return "program", None, [], [], t[:400]
+    if k == s:
+        return "nieustalone", None, [], [], t[:400]
+    wzor, zakupy, kto = CZYN_KUPNO if k else CZYN_SPRZEDAZ, [], []
+    nazwiska, od = osoby(tresc, spolka), 0
+    for m in wzor.finditer(tresc):
+        zdanie = re.split(r"\.\s+(?=[A-ZÆØÅ])", tresc[m.end():])[0]
+        nast = wzor.search(zdanie)
+        zdanie = zdanie[:nast.start()] if nast else zdanie
+        szt = SZTUKI.search(zdanie[:120])
+        if not szt or re.search(r"\b(?:holds?|owns?|holding|eier|beholdning)\b", zdanie[:szt.start()], re.I):
+            continue  # to stan posiadania, a nie transakcja
+        n = int(re.sub(r"\D", "", szt[1]))
+        reszta, kwota = zdanie[szt.end():], None
+        for c in KURS.finditer(reszta):
+            przed, po = reszta[max(0, c.start() - 40):c.start()], reszta[c.end():c.end() + 14]
+            if not re.search(r"total|samlet", przed, re.I) and (re.search(r"price|pris|kurs", przed, re.I) or re.match(r"[ \u00a0]*(?:,-)?[ \u00a0]*(?:kroner |kr )?(?:per|pr|each)\b", po, re.I)):
+                w = (c[1] or c[4]).upper().replace("US$", "USD")
+                kwota = [round(n * liczba_z(c[2] or c[3])), "NOK" if w.startswith("KR") else w]
+                break
+        zakupy.append((n, kwota))
+        blisko = [x for p, x in nazwiska if od <= p < m.start()]
+        kto += blisko[-1:]
+        od = m.end()
+    if not kto and nazwiska:
+        kto = [nazwiska[0][1]]
+    if len(zakupy) > 2:  # najpierw suma, potem lista transakcji: suma liczy się raz
+        zakupy = next((zakupy[:i] + zakupy[i + 1:] for i, z in enumerate(zakupy) if 2 * z[0] == sum(x[0] for x in zakupy)), zakupy)
+    kwoty = [w for _, w in zakupy]
+    return ("kupno" if k else "sprzedaż"), sum(n for n, _ in zakupy) or None, [] if None in kwoty else kwoty, list(dict.fromkeys(kto)), t[:400]
 
 
 def insiderzy(pamiec, nauczone):
@@ -403,14 +463,65 @@ def insiderzy(pamiec, nauczone):
             if mid not in pamiec:
                 body = pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body") or ""
                 pamiec[mid] = {"tytul": m["title"], "tresc": body[:4000]}
-            rodzaj, ilosc, wartosc, skrot = rozpoznaj(pamiec[mid]["tytul"], pamiec[mid]["tresc"])
+            rodzaj, ilosc, kwoty, kto, skrot = rozpoznaj(pamiec[mid]["tytul"], pamiec[mid]["tresc"], m["issuerName"])
             wynik.append({"id": mid, "sym": sym, "spolka": m["issuerName"], "data": m["publishedTime"][:10],
-                          "rodzaj": rodzaj, "ilosc": ilosc, "wartosc": wartosc, "tekst": skrot})
+                          "rodzaj": rodzaj, "ilosc": ilosc, "wartosc": None, "kwoty": kwoty, "kto": kto, "tekst": skrot})
         od = kon + timedelta(days=1)
     zywe = {w["id"] for w in wynik}
     for mid in [m for m in pamiec if m not in zywe]:
         del pamiec[mid]
-    return sorted(wynik, key=lambda w: (w["data"], int(w["id"])), reverse=True)
+    return bez_powtorek(sorted(wynik, key=lambda w: (w["data"], int(w["id"])), reverse=True))
+
+
+def nazwisko(x):
+    return x.split()[-1].lower()
+
+
+def bez_powtorek(lista):
+    """Ta sama transakcja ogłoszona po norwesku i po angielsku liczy się raz (zostaje wersja angielska)."""
+    norweski = lambda w: bool(re.search(r"\b(?:har|aksjer|kjøpt|solgt|egenkapitalbevis|meldepliktig)\b", w["tekst"], re.I))
+    para = lambda w: (w["sym"], w["data"], w["rodzaj"], w["ilosc"], tuple(sorted(nazwisko(k) for k in w["kto"])))
+    angielskie = {}
+    for w in lista:
+        if w["ilosc"] and not norweski(w):
+            angielskie.setdefault(para(w), []).append(int(w["id"]))
+    wynik = []
+    for w in lista:
+        ids = angielskie.get(para(w), []) if w["ilosc"] and norweski(w) else []
+        bliski = next((i for i in ids if abs(i - int(w["id"])) <= 5), None)
+        if bliski is None:
+            wynik.append(w)
+        else:
+            ids.remove(bliski)
+    return wynik
+
+
+def policz_wartosci(lista, waluty):
+    """Wartość transakcji w NOK. Bez kursu waluty zostaje „nie wiem”."""
+    for t in lista:
+        kwoty = t.pop("kwoty")
+        if kwoty and all(waluty.get(w) for _, w in kwoty):
+            t["wartosc"] = round(sum(k * waluty[w] for k, w in kwoty))
+
+
+def skupiska(lista, wykresy):
+    """Kto kupował w ostatnich tygodniach, według spółki. Różne osoby liczą się po nazwisku."""
+    grupy, wynik = {}, []
+    for t in lista:
+        if t["rodzaj"] == "kupno":
+            grupy.setdefault(t["sym"], []).append(t)
+    for s, g in grupy.items():
+        osoby_ = {}
+        for t in sorted(g, key=lambda t: t["data"]):
+            for k in t["kto"]:
+                osoby_.setdefault(nazwisko(k), k)
+        pierwszy, w = min(t["data"] for t in g), wykresy.get(s) or []
+        wtedy = next((k for d, k in reversed(w) if d <= pierwszy), None)
+        znane = [t["wartosc"] for t in g if t["wartosc"] is not None]
+        wynik.append({"sym": s, "spolka": g[0]["spolka"], "osoby": list(osoby_.values()), "bez_nazwiska": sum(not t["kto"] for t in g), "zakupy": len(g),
+                      "wartosc": sum(znane) if znane else None, "bez_kwoty": len(g) - len(znane), "pierwszy": pierwszy,
+                      "ostatni": max(t["data"] for t in g), "zmiana": liczba((w[-1][1] / wtedy - 1) * 100, 1) if wtedy and w else None})
+    return sorted(wynik, key=lambda x: (-len(x["osoby"]), -x["zakupy"], -(x["wartosc"] or 0)))
 
 
 def emisje():
@@ -545,8 +656,12 @@ def shorty():
         if ev:
             dawniej = next((x["shortPercent"] for x in ev if x["date"][:10] <= granica), 0)
             teraz = ev[0]["shortPercent"] or 0
+            stary = next((x for x in ev if x["date"][:10] <= granica), {})
+            po, przed = ({p["positionHolder"]: p["shortPercent"] for p in x.get("activePositions") or []} for x in (ev[0], stary))
+            ruchy = [[k, przed.get(k), po.get(k)] for k in {**po, **przed} if abs((po.get(k) or 0) - (przed.get(k) or 0)) >= 0.095]
             wynik[i["isin"]] = {"teraz": round(teraz, 2), "zmiana": round(teraz - (dawniej or 0), 2), "data": ev[0]["date"][:10],
-                                "kto": [[p["positionHolder"], p["shortPercent"]] for p in ev[0].get("activePositions") or []]}
+                                "kto": [[p["positionHolder"], p["shortPercent"]] for p in ev[0].get("activePositions") or []],
+                                "ruchy": sorted(ruchy, key=lambda r: -abs((r[2] or 0) - (r[1] or 0)))}
     return wynik
 
 
@@ -643,13 +758,19 @@ def ocena(d):
     }
     w, pokrycie = zloz(czesci, WAGI)
     d["czesci"] = {k: None if v is None else round(v * 100) for k, v in czesci.items()}
+    d["wklad"] = None
     if w is None:
         return None, pokrycie
-    w = max(0, min(100, round(w + max(-5, min(5, d["pkt_insider"] + d["pkt_short"])))))
+    waga, dod = sum(WAGI[k] for k, v in czesci.items() if v is not None), max(-5, min(5, d["pkt_insider"] + d["pkt_short"]))
+    d["wklad"] = {**{k: round(100 * WAGI[k] * v / waga, 1) for k, v in czesci.items() if v is not None}, "sygnaly": dod}
+    przed = w + dod
+    w = max(0, min(100, round(przed)))
     if len(d["zysk_uwagi"]) == 1:
         w = max(0, w - 5)
     elif d["zysk_uwagi"] and w > LIMIT_NIEPEWNY:
         d["ocena_bez_limitu"], w = w, LIMIT_NIEPEWNY
+    if d["zysk_uwagi"]:
+        d["wklad"]["kara"] = round(w - max(0, min(100, przed)), 1)
     return w, pokrycie
 
 
@@ -665,8 +786,9 @@ def otworz_baze():
     b = sqlite3.connect(DANE / "historia.sqlite")
     b.execute("""CREATE TABLE IF NOT EXISTS dni(data TEXT, sym TEXT, kurs REAL, ocena REAL, stara REAL, cel_kr REAL,
         analitycy INT, pe REAL, ev REAL, fcf REAL, dlug REAL, dyw REAL, short REAL, obrot REAL, plynna INT, PRIMARY KEY(data, sym))""")
-    if "wersja" not in [k[1] for k in b.execute("PRAGMA table_info(dni)")]:
-        b.execute("ALTER TABLE dni ADD COLUMN wersja INT")
+    for kolumna, typ in (("wersja", "INT"), ("wklad", "TEXT")):
+        if kolumna not in [k[1] for k in b.execute("PRAGMA table_info(dni)")]:
+            b.execute(f"ALTER TABLE dni ADD COLUMN {kolumna} {typ}")
     stary = DANE / "historia.json"  # przejęcie historii z poprzedniej wersji
     if stary.exists():
         for dzien, x in wczytaj("historia.json", {}).items():
@@ -682,6 +804,39 @@ def rewizje(b):
     d = datetime.now().date()
     q = """SELECT sym, cel_kr, MAX(data) FROM dni WHERE cel_kr IS NOT NULL AND analitycy>=? AND data BETWEEN ? AND ? GROUP BY sym"""
     return {s: c for s, c, _ in b.execute(q, (MIN_ANALITYKOW, str(d - timedelta(days=90)), str(d - timedelta(days=30))))}
+
+
+def zmiany_ocen(b, spolki, dzis):
+    """Ocena dziś na tle najstarszego skanu z ostatnich 7 dni i składniki, które ją zmieniły. Tylko te same zasady oceny."""
+    od = b.execute("SELECT MIN(data) FROM dni WHERE data>=? AND data<? AND wersja=? AND ocena IS NOT NULL",
+                   (str(dzis - timedelta(days=7)), str(dzis), WERSJA_OCENY)).fetchone()[0]
+    stare = {s: (o, json.loads(w) if w else None) for s, o, w in
+             b.execute("SELECT sym,ocena,wklad FROM dni WHERE data=? AND wersja=?", (od, WERSJA_OCENY))} if od else {}
+    for d in spolki:
+        byla, w0 = stare.get(d["sym"], (None, None))
+        w1 = d.pop("wklad", None)
+        d["zmiana_oceny"] = None if byla is None or d["ocena"] is None or not d["swieza"] else round(d["ocena"] - byla)
+        d["powody"] = []
+        if d["zmiana_oceny"] and w0 and w1:
+            if {k for k in w0 if k in WAGI} != {k for k in w1 if k in WAGI}:  # inny zestaw danych przesuwa wszystkie składniki
+                d["powody"].append(["dane", None])
+            r = {k: round(w1.get(k, 0) - w0.get(k, 0), 1) for k in {**w0, **w1}}
+            d["powody"] += sorted(([k, v] for k, v in r.items() if abs(v) >= 1), key=lambda x: -abs(x[1]))[:3]
+    return od
+
+
+def historia_ocen(b, dzis):
+    """Oceny z ostatniego roku według obecnych zasad: codziennie przez 30 dni, wcześniej co tydzień."""
+    wynik, tydzien = {}, {}
+    for s, dzien, o in b.execute("SELECT sym,data,ocena FROM dni WHERE wersja=? AND ocena IS NOT NULL AND data>=? ORDER BY data",
+                                 (WERSJA_OCENY, str(dzis - timedelta(days=366)))):
+        d = datetime.strptime(dzien, "%Y-%m-%d").date()
+        if d < dzis - timedelta(days=30):
+            if tydzien.get(s) == d.isocalendar()[:2]:
+                continue
+            tydzien[s] = d.isocalendar()[:2]
+        wynik.setdefault(s, []).append([dzien, round(o)])
+    return {s: x for s, x in wynik.items() if len(x) > 1}
 
 
 def zwrot(h, dzien):
@@ -802,7 +957,8 @@ def main():
     kolej = sorted(hist, key=lambda s: (s not in moje, -(yahoo.get(s, {}).get("marketCap") or 0)))
     cele = fundamenty(kolej, wczytaj("fundamenty.json", {}), bledy)
     zapisz(DANE / "fundamenty.json", cele)
-    waluty = kursy_walut({c.get("waluta") for c in cele.values()}, bledy)
+    waluty = kursy_walut({c.get("waluta") for c in cele.values()} | {w for t in ins for _, w in t["kwoty"]}, bledy)
+    policz_wartosci(ins, waluty)
     dawne_cele = rewizje(baza)
 
     kupno = {}
@@ -853,11 +1009,16 @@ def main():
         d["udzial"] = round(100 * wart[d["sym"]] / sum(wart.values()), 1) if d["sym"] in wart else None
 
     test = sprawdzian(baza, pelna)
-    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
+    wklady = {d["sym"]: d.get("wklad") for d in spolki}
+    oceny_od = zmiany_ocen(baza, spolki, dzis)
+    baza.executemany("""INSERT OR REPLACE INTO dni(data,sym,kurs,ocena,stara,cel_kr,analitycy,pe,ev,fcf,dlug,dyw,short,obrot,plynna,wersja,wklad)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", [
         (str(dzis), d["sym"], d["kurs"], d["ocena"], d["stara"], d["cel_kr"], d["analitycy"], d["pe"], d["ev"], d["fcf"], d["dlug"],
-         d["dyw"], d["short"]["teraz"] if d["short"] else None, d["obrot"], int(d["plynna"]), WERSJA_OCENY) for d in spolki if d["swieza"]])
+         d["dyw"], d["short"]["teraz"] if d["short"] else None, d["obrot"], int(d["plynna"]), WERSJA_OCENY,
+         json.dumps(wklady[d["sym"]]) if wklady[d["sym"]] else None) for d in spolki if d["swieza"]])
+    baza.execute("UPDATE dni SET wklad=NULL WHERE data<?", (str(dzis - timedelta(days=14)),))  # potrzebne tylko do wyjaśnienia zmian z tygodnia
     baza.commit()
+    oceny = historia_ocen(baza, dzis)
     baza.close()
 
     brak = sorted(set(rynek.WSZYSTKIE) - {d["sym"] for d in spolki})
@@ -865,9 +1026,15 @@ def main():
         bledy.append(f"Brak kursu w Yahoo ({len(brak)}): " + ", ".join(brak))
     zapisz(WWW / "wykresy.json", wykresy)
     zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins,
+                               "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "wersja": WERSJA_OCENY, "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
+    print(f"Zakupy insiderów: {sum(t['rodzaj'] == 'kupno' for t in ins)}, spółki kupowane przez kilka osób: "
+          f"{sum(len(x['osoby']) > 1 for x in skupiska(ins, wykresy))}, zmiany shortów: "
+          f"{sum(bool(d['short'] and abs(d['short']['zmiana']) >= 0.1) for d in spolki)}, oceny porównane z: {oceny_od or 'brak historii'}")
+    for b in bledy[:15]:
+        print("Uwaga:", b[:200])
 
 
 if __name__ == "__main__":
