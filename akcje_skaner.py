@@ -314,6 +314,27 @@ def kurs_nb(kod, sym, nazwa, jednostka, zakres, bledy):
         return []
 
 
+def stopy(bledy):
+    """Stopa banku centralnego i oprocentowanie obligacji skarbowych. Zmiany są w punktach procentowych."""
+    wynik = []
+    for klucz, sym, nazwa in (("IR/B.KPRA.SD.R", "STOPA", "Stopa Norges Bank"), ("GOVT_GENERIC_RATES/B.10Y.GBON", "OBL10", "Obligacje Norwegii 10 lat"), ("GOVT_GENERIC_RATES/B.3Y.GBON", "OBL3", "Obligacje Norwegii 3 lata")):
+        try:
+            url = f"https://data.norges-bank.no/api/data/{klucz}?" + urllib.parse.urlencode({"format": "csv", "lastNObservations": 260, "locale": "en"})
+            sprawdz_zgode(url)
+            wiersze = [w.split(";") for w in pobierz(url).lstrip("\ufeff").replace('"', "").strip().splitlines()]
+            kd, kw = wiersze[0].index("TIME_PERIOD"), wiersze[0].index("OBS_VALUE")
+            p = sorted([w[kd], float(w[kw])] for w in wiersze[1:] if w[kw])
+            if not p or p[-1][0] < str(datetime.now().date() - timedelta(days=21)) or not -2 < p[-1][1] < 20:
+                raise RuntimeError("brak świeżej lub poprawnej wartości")
+            roznica = lambda n: liczba(p[-1][1] - p[-1 - n][1], 2) if len(p) > n else None
+            zmiana = next((a[0] for b, a in reversed(list(zip(p, p[1:]))) if a[1] != b[1]), None) if sym == "STOPA" else None
+            wynik.append({"sym": sym, "nazwa": nazwa, "jednostka": "%", "grupa": "Stopy procentowe", "kategoria": None, "kurs": p[-1][1], "data": p[-1][0], "pp": True,
+                          "od": zmiana, "d1": roznica(1), "m1": roznica(21), "m6": roznica(126), "wobec_roku": None, "szczyt": None, "wykres": p[::-max(1, len(p) // 120)][::-1]})
+        except Exception as ex:
+            bledy.append(f"Norges Bank ({nazwa}): {type(ex).__name__}: {ex}")
+    return wynik
+
+
 def losos_rok_do_roku(p):
     """Ostatnie 4 tygodnie na tle tych samych tygodni rok wcześniej, bo cena łososia zależy od pory roku."""
     teraz, dawniej = [v for _, v in p[-4:]], [v for _, v in p[-56:-52]]
@@ -388,6 +409,30 @@ def prad(bledy):
     return wynik
 
 
+def pilnuj_danych(nowe, stare, dzis):
+    """Gdy Yahoo gubi liczbę, przez 7 dni zostaje poprzednia. Nagła zmiana sprzedaży o ponad 5 razy jest zapamiętana jako podejrzana na 14 dni."""
+    brak = {}
+    for k in ("przychody", "ebitda", "cfo", "fcf", "gotowka", "dlug", "zysk", "roe"):
+        if nowe.get(k) is None and stare.get(k) is not None:
+            od = (stare.get("brak_od") or {}).get(k, str(dzis))
+            if od >= str(dzis - timedelta(days=7)):
+                nowe[k], brak[k] = stare[k], od
+    a, b = stare.get("przychody"), nowe.get("przychody")
+    podejrzane = str(dzis) if a and b and stare.get("waluta") == nowe.get("waluta") and not 0.2 <= b / a <= 5 else stare.get("podejrzane")
+    nowe["brak_od"], nowe["podejrzane"] = brak, podejrzane if podejrzane and podejrzane >= str(dzis - timedelta(days=14)) else None
+
+
+def niespojne(c, kap, waluty):
+    """Czy wartość spółki do sprzedaży zgadza się ze wskaźnikiem Yahoo. Yahoo często nie przelicza waluty raportu, więc oba warianty są poprawne."""
+    if c.get("podejrzane"):
+        return "sprzedaż w Yahoo nagle zmieniła się o ponad 5 razy"
+    fx, y = waluty.get(c.get("waluta")), c.get("ps_yahoo")
+    if not (fx and y and y > 0 and kap and (c.get("przychody") or 0) > 0):
+        return None
+    ps = kap / (c["przychody"] * fx)
+    return None if any(abs(x / y - 1) <= 0.3 for x in (ps, ps * fx)) else "wartość spółki i sprzedaż nie zgadzają się ze wskaźnikiem Yahoo"
+
+
 def fundamenty(symbole, pamiec, bledy):
     """Cele analityków i dane finansowe. Przy blokadzie Yahoo używa zapisanych danych z ostatnich 14 dni."""
     import yfinance as yf
@@ -396,7 +441,7 @@ def fundamenty(symbole, pamiec, bledy):
             "roe": "returnOnEquity", "dlug": "totalDebt", "gotowka": "totalCash", "ebitda": "ebitda",
             "fcf": "freeCashflow", "zysk": "netIncomeToCommon", "kap": "marketCap", "cfo": "operatingCashflow",
             "pb": "priceToBook", "wyplata": "payoutRatio", "eps": "trailingEps", "eps_prog": "forwardEps", "exdyw": "exDividendDate", "okres": "mostRecentQuarter",
-            "przychody": "totalRevenue", "wzrost": "revenueGrowth", "marza_b": "grossMargins"}
+            "przychody": "totalRevenue", "wzrost": "revenueGrowth", "marza_b": "grossMargins", "ps_yahoo": "priceToSalesTrailing12Months"}
     for s in symbole:
         if porazki >= 6:
             bledy.append("Yahoo ograniczyło zapytania o dane finansowe, część pochodzi z poprzednich dni")
@@ -405,9 +450,11 @@ def fundamenty(symbole, pamiec, bledy):
             i = yf.Ticker(s + ".OL").info or {}
             if not i.get("symbol"):
                 raise RuntimeError("pusto")
+            stare = pamiec.get(s, {})
             pamiec[s] = {"kiedy": str(dzis), "ile": i.get("numberOfAnalystOpinions"), "sektor": i.get("sector"),
                          "branza": i.get("industry"), "waluta": i.get("financialCurrency"),
                          **{k: liczba(i.get(v)) for k, v in pola.items()}}
+            pilnuj_danych(pamiec[s], stare, dzis)
             porazki = 0
         except Exception:
             porazki += 1
@@ -821,6 +868,46 @@ def skupiska(lista, wykresy):
     return sorted(wynik, key=lambda x: (-len(x["osoby"]), -x["zakupy"], -(x["wartosc"] or 0)))
 
 
+# Rodzaj komunikatu po kategorii NewsWeb i tytule. Kolejność ma znaczenie: pierwszy pasujący wygrywa.
+TAGI = (
+    ("ostrzezenie", re.compile(r"profit warning|resultatvarsel|nedjuster|(?:lower|reduc|cut|withdraw)\w* (?:its |the )?(?:\w+ )?guidance|impairment|nedskriv|going concern|insolven|konkurs|bankrupt|\bdefault\b|covenant|waiver", re.I)),
+    ("emisja", re.compile(r"private placement|rettet emisjon|rights issue|fortrinnsrett|repair (?:offering|issue)|reparasjonsemisjon|subsequent offering|share issue|emisjon", re.I)),
+    ("przejecie", re.compile(r"\bacqui(?:re|res|red|sition)\b|\bmerger\b|oppkjøp|fusjon|\bdivest|tender offer|mandatory offer|\bsalg av (?!egne)|\bkjøp av (?!egne)", re.I)),
+    ("kontrakt", re.compile(r"\bcontracts?\b|kontrakt|\bawarded\b|rammeavtale|framework agreement|(?<!in )\borders?\b(?! to)|letter of (?:intent|award)", re.I)),
+)
+NIE_TAG = re.compile(r"\bbonds?\b|obligasjon|senior|\bnotes?\b|tap issue|general meeting|generalforsamling|options?\b|opsjon|share purchase|own shares|egne|equity certificates|employee|ansatte", re.I)
+
+
+def tablica():
+    """Ważne komunikaty z ostatnich 7 dni oraz spółki, które w ostatnich 30 dniach skupowały własne akcje."""
+    dzis, wynik, skup = datetime.now().date(), {}, set()
+
+    def lista(od, do, kat=""):
+        q = urllib.parse.urlencode({"category": kat, "issuer": "", "fromDate": od, "toDate": do, "market": "", "messageTitle": ""})
+        return [m for m in pobierz_json(f"{NEWSWEB}/v1/newsreader/list?{q}")["data"]["messages"] if not m.get("test") and not m.get("correctedByMessageId")]
+    for n in range(8):
+        dzien = dzis - timedelta(days=n)
+        if dzien.weekday() > 4:
+            continue
+        for m in lista(dzien, dzien):
+            kat, tytul = {k.get("id") for k in m.get("category") or []}, " ".join(m["title"].split())
+            if 1006 in kat:
+                tag = "wlasciciel"
+            elif kat & {1001, 1002, 1003}:
+                tag = "wyniki"
+            elif kat & {1007, 1102, 1105, 1008, 1101} or NIE_TAG.search(tytul):
+                continue
+            else:
+                tag = next((t for t, wzor in TAGI if wzor.search(tytul)), None)
+            if tag:  # norweska i angielska wersja tego samego dnia to jeden wpis
+                klucz = (m["issuerSign"].strip(), tag, m["publishedTime"][:13]) if tag != "wlasciciel" else m["messageId"]
+                wynik.setdefault(klucz, {"id": str(m["messageId"]), "sym": m["issuerSign"].strip(), "data": m["publishedTime"][:10], "tag": tag, "tytul": tytul[:140]})
+    for a, b in ((30, 16), (15, 0)):
+        skup |= {m["issuerSign"].strip() for m in lista(dzis - timedelta(days=a), dzis - timedelta(days=b), 1007)
+                 if re.search(r"buy-?back|tilbakekjøp|repurchase|acquisition of own|purchase of own|kjøp av egne", m["title"], re.I) and not re.search(r"employee|ansatte|incentive|savings|spare", m["title"], re.I)}
+    return sorted(wynik.values(), key=lambda x: (x["data"], x["id"]), reverse=True), skup
+
+
 def emisje():
     """Komunikaty o nowych akcjach, które rozwadniają obecnych akcjonariuszy."""
     do, wynik = datetime.now().date(), {}
@@ -1108,8 +1195,8 @@ def ocena_stara(d):
 
 
 # ---------- Unicorn: szybko rosnące spółki ----------
-UNI_WAGI = {"wzrost": 25, "przyspieszenie": 15, "marza": 15, "gotowka": 15, "skala": 10, "akcje": 10, "insiderzy": 5, "sila": 5}
-UNI_KAP, UNI_OBROT, UNI_PRZYCHODY, UNI_WZROST, UNI_TERAZ = (100e6, 10e9), 100_000, 20e6, 0.20, 0.15  # NOK, NOK dziennie, NOK rocznie, wzrost sprzedaży
+UNI_WAGI = {"wzrost": 20, "ciaglosc": 15, "netto": 15, "przeplywy": 15, "marza": 15, "bez_emisji": 10, "wycena": 5, "insiderzy": 5}
+UNI_KAP, UNI_OBROT, UNI_PRZYCHODY, UNI_WZROST, UNI_TERAZ = (100e6, 25e9), 100_000, 20e6, 0.20, 0.15  # NOK, NOK dziennie, NOK rocznie, wzrost sprzedaży
 
 
 def uni_kandydat(c, kap, obrot, waluty):
@@ -1123,20 +1210,26 @@ def wyniki_roczne(symbole, pamiec, bledy):
     import yfinance as yf
     dzis, porazki = datetime.now().date(), 0
     for s in symbole:
-        if s in pamiec and pamiec[s]["kiedy"] >= str(dzis - timedelta(days=7)):
+        if s in pamiec and "bilans" in pamiec[s] and pamiec[s]["kiedy"] >= str(dzis - timedelta(days=7)):
             continue
         try:
-            t = yf.Ticker(s + ".OL").income_stmt
+            spolka = yf.Ticker(s + ".OL")
+            t = spolka.income_stmt
             if t is None or t.empty:
-                pamiec[s], porazki = {"kiedy": str(dzis), "lata": []}, 0  # Yahoo nie ma danych tej spółki, to nie blokada
+                pamiec[s], porazki = {"kiedy": str(dzis), "lata": [], "bilans": []}, 0  # Yahoo nie ma danych tej spółki, to nie blokada
                 continue
 
-            def wiersz(*nazwy):
-                return next((t.loc[n] for n in nazwy if n in t.index), None)
+            def wiersz(*nazwy, z=t):
+                return next((z.loc[n] for n in nazwy if n in z.index), None)
             pola = (wiersz("Total Revenue", "Operating Revenue"), wiersz("EBITDA", "Normalized EBITDA"), wiersz("Diluted Average Shares", "Basic Average Shares"))
             lata = [[str(k.date()), *(None if p is None else liczba(p[k], 0) for p in pola)] for k in sorted(t.columns)]
-            pamiec[s] = {"kiedy": str(dzis), "lata": [x for x in lata if x[1]]}
+            pamiec[s] = {"kiedy": str(dzis), "lata": [x for x in lata if x[1]], "bilans": []}
             porazki = 0
+            time.sleep(PRZERWA / 2)
+            b = spolka.balance_sheet
+            if b is not None and not b.empty:
+                pola = [wiersz(*n, z=b) for n in (("Total Debt",), ("Goodwill",), ("Total Assets",), ("Current Assets",), ("Current Liabilities",))]
+                pamiec[s]["bilans"] = [[str(k.date()), *(None if p is None else liczba(p[k], 0) for p in pola)] for k in sorted(b.columns)][-3:]
         except Exception as ex:
             porazki += 1
             if porazki >= 6:
@@ -1149,7 +1242,7 @@ def wyniki_roczne(symbole, pamiec, bledy):
 UNI_SKOK = 3.0  # wzrost ponad 300% to zwykle prawie zerowa sprzedaż rok wcześniej, więc się nie liczy
 
 
-def unicorn(d, c, lata, waluty, obx_m6):
+def unicorn(d, c, lata, bilans, waluty):
     """Ocena wzrostu 0-100, niezależna od głównej. Nieznany składnik liczy się jako połowa punktów, a przy ponad trzech brakach nie ma oceny."""
     def zm(a, b):
         return b / a - 1 if a and b and a > 0 else None
@@ -1173,22 +1266,41 @@ def unicorn(d, c, lata, waluty, obx_m6):
         teraz = sensowna(c["ebitda"] / c["przychody"])
     akcje = zm(lata[-2][3], lata[-1][3]) if swieze and len(lata) > 1 else None
     akcje = None if akcje is not None and akcje > UNI_SKOK else akcje if akcje is not None else d["nowych"] / 100 if d.get("nowych") is not None else None
-    czesci = {
-        "wzrost": skala(statistics.mean(znane), 0, 0.5),
-        "przyspieszenie": srednia(sk(None if kw is None or rok is None else kw - rok, -0.2, 0.2), sk(None if rok is None or rok_wczesniej is None else rok - rok_wczesniej, -0.2, 0.2)),
-        "marza": srednia(sk(None if teraz is None or dawniej is None else teraz - dawniej, -0.1, 0.1), sk(teraz, -0.3, 0.2)),
-        "gotowka": 1.0 if (c.get("cfo") or 0) > 0 else sk(d["zapas"], 6, 24),
-        "skala": sk(c.get("marza_b"), 0.2, 0.7),
-        "akcje": sk(akcje, 0.25, 0.0),
-        "insiderzy": d["pkt_insider"] / 5,
-        "sila": sk(None if d["m6"] is None or obx_m6 is None else d["m6"] - obx_m6, -20, 40),
-    }
-    brak = sum(v is None for v in czesci.values())
+    na_akcje = lambda x: None if x is None else (1 + min(x, 1.5)) / (1 + max(akcje or 0, 0)) - 1  # podwojenie sprzedaży przez podwojenie liczby akcji to nie wzrost
+    lat = [zm(a[1], b[1]) for a, b in zip(lata, lata[1:])] if swieze else []
+    ciagle = sum(x > 0 for x in lat) / len(lat) if len(lat) >= 2 else None
+    tempo = srednia(sk(None if kw is None or rok is None else kw - rok, -0.2, 0.2), sk(None if rok is None or rok_wczesniej is None else rok - rok_wczesniej, -0.2, 0.2))
+    ebitda, cfo = c.get("ebitda"), None if d["finanse"] else c.get("cfo")
+    netto = None if d["finanse"] or c.get("dlug") is None or c.get("gotowka") is None else c["dlug"] - c["gotowka"]
+    krotnosc = netto / ebitda if netto is not None and netto > 0 and (ebitda or 0) > 0 else None
+    kasa = None if netto is None else 1.0 if netto <= 0 else skala(krotnosc, 3, 0) if krotnosc is not None else 0.0
+    if kasa is not None and d["zapas"] is not None:
+        kasa = min(kasa, skala(d["zapas"], 6, 24))  # gotówka netto nie pomoże, gdy zaraz się skończy
+    b0, b1 = bilans[-2:] if len(bilans) > 1 and swieze else (None, None)  # [data, dług, wartość firmy, aktywa, obrotowe, krótkie zobowiązania]
+    dlug_skok = (b1[1] - b0[1]) / b1[3] if b1 and b1[1] is not None and b0[1] is not None and b1[3] else None
+    zmiana_marzy = None if teraz is None or dawniej is None else teraz - dawniej
+    skok_marzy = zmiana_marzy is not None and zmiana_marzy > 0.15 and dawniej > 0
     ps = d["kap"] / (c["przychody"] * fx) if fx and c.get("przychody") and d["kap"] else None
+    wzrost = statistics.mean([na_akcje(x) for x in (kw, rok) if x is not None])
+    czesci = {
+        "wzrost": skala(wzrost, 0, 0.5),
+        "ciaglosc": tempo if ciagle is None else ciagle if tempo is None else (2 * ciagle + tempo) / 3,
+        "netto": kasa,
+        "przeplywy": None if cfo is None else 0.0 if cfo <= 0 else skala(cfo / ebitda, 0, 0.7) if (ebitda or 0) > 0 else 1.0,
+        "marza": srednia(sk(c.get("marza_b"), 0.2, 0.7), sk(teraz, -0.3, 0.2), 0.5 if skok_marzy else sk(zmiana_marzy, -0.1, 0.1)),
+        "bez_emisji": srednia(sk(akcje, 0.25, 0.0), sk(dlug_skok, 0.2, 0.0)),
+        "wycena": sk(ps / (10 * wzrost) if ps is not None and wzrost > 0.02 else None, 4, 0.5),
+        "insiderzy": d["pkt_insider"] / 5,
+    }
+    przejecie = bool(rok is not None and rok > 0.3 and b1 and (
+        b1[2] is not None and b1[2] > 1.35 * (b0[2] or 0) and b1[3] and b1[2] - (b0[2] or 0) > 0.05 * b1[3]
+        or b1[2] is None and b1[3] and b0[3] and b1[3] > 1.4 * b0[3] and dlug_skok is not None and dlug_skok > 0.05))
+    brak = sum(v is None for v in czesci.values())
     proc = lambda x: None if x is None else liczba(x * 100, 0)
     return {"ocena": None if brak > 3 else round(sum(UNI_WAGI[k] * (0.5 if v is None else v) for k, v in czesci.items())),
             "czesci": {k: None if v is None else round(v * 100) for k, v in czesci.items()}, "kw": proc(kw), "rok": proc(rok), "marza": proc(teraz), "marza_byla": proc(dawniej),
-            "skok": skok, "przelom": bool(teraz is not None and dawniej is not None and teraz > 0 >= dawniej), "ps": liczba(ps, 1), "akcje": proc(akcje), "marza_b": proc(c.get("marza_b")),
+            "skok": skok, "przejecie": przejecie, "skok_marzy": skok_marzy, "zysk_bez_kasy": bool((ebitda or 0) > 0 and cfo is not None and cfo < 0),
+            "duzy_dlug": krotnosc is not None and krotnosc > 3, "krotkie_dlugi": bool(not d["finanse"] and b1 and b1[4] and b1[5] and b1[5] > b1[4]), "przelom": bool(teraz is not None and dawniej is not None and teraz > 0 >= dawniej), "ps": liczba(ps, 1), "akcje": proc(akcje), "marza_b": proc(c.get("marza_b")),
             "lata": [x[:3] for x in lata], "waluta": c.get("waluta"), "bio": (c.get("branza") or "") in ("Biotechnology", "Drug Manufacturers - Specialty & Generic")}
 
 
@@ -1391,6 +1503,12 @@ def main():
         nowe_akcje = emisje()
     except Exception as ex:
         bledy.append(f"NewsWeb (emisje akcji): {ex}")
+    print("Ważne komunikaty...", flush=True)
+    wazne, skup = [], set()
+    try:
+        wazne, skup = tablica()
+    except Exception as ex:
+        bledy.append(f"NewsWeb (ważne komunikaty): {type(ex).__name__}: {ex}")
     print("Krótkie pozycje...", flush=True)
     try:
         krotkie = shorty()
@@ -1419,7 +1537,7 @@ def main():
     debiut = {n["sym"]: n["data"] for n in nowe if n["typ"] == "debiut"}
 
     print("Surowce i waluty...", flush=True)
-    towary = surowce(bledy) + waluty_nb(bledy) + losos(bledy) + prad(bledy)
+    towary = surowce(bledy) + waluty_nb(bledy) + stopy(bledy) + losos(bledy) + prad(bledy)
     for x in towary:
         x["slabnie"] = x["sym"] in SLABNIE and x.get("wobec_roku") is not None and x["wobec_roku"] <= -SLABNIE[x["sym"]]
     towar = {x["sym"]: x for x in towary}
@@ -1457,13 +1575,13 @@ def main():
             branza = BRANZE.get(s, c.get("branza"))
             d.update({
                 "sym": s, "rytm": rytm_dywidendy(pelna[s], dzis), "nazwa": q.get("longName") or q.get("shortName") or s, "rynek": r, "isin": isin, "ask": rynek.ask(s, r, dzis),
-                "branza": branza, "sektor": c.get("sektor"), "kap": liczba(q.get("marketCap") or c.get("kap"), 0),
+                "dane_uwaga": niespojne(c, q.get("marketCap") or c.get("kap"), waluty), "branza": branza, "sektor": c.get("sektor"), "kap": liczba(q.get("marketCap") or c.get("kap"), 0),
                 "cykl": None if not branza else bool(re.search(r"marine|shipping|oil|gas", branza, re.I)),
                 **wskazniki({**c, "kap": q.get("marketCap") or c.get("kap")}, waluty, d["kurs"]), "analitycy": c.get("ile"), "srednia": c.get("srednia"),
                 "cel_kr": c.get("cel"), "cel_min": c.get("min"), "cel_max": c.get("max"),
                 "cel": liczba((c["cel"] / d["kurs"] - 1) * 100, 1) if c.get("cel") and d["kurs"] else None,
                 "rewizja": liczba((c["cel"] / dawne_cele[s] - 1) * 100, 1) if c.get("cel") and dawne_cele.get(s) else None,
-                "insider_kupno": len(kupno.get(s, [])), "forum": ruch.get(s), "emisja": nowe_akcje.get(s), "nowych": nowych.get(s),
+                "insider_kupno": len(kupno.get(s, [])), "forum": ruch.get(s), "emisja": nowe_akcje.get(s), "skup": s in skup, "nowych": nowych.get(s),
                 "short": None if krotkie is None or not isin else krotkie.get(isin, {"teraz": 0, "zmiana": 0, "data": None, "kto": []}),
                 "raport": raport if raport and raport >= str(dzis) else None,
                 "exdyw": exdyw if exdyw and exdyw >= str(dzis - timedelta(days=5)) else None,
@@ -1479,7 +1597,7 @@ def main():
             d["ryzyko_emisji"] = bool((d["zapas"] is not None and d["zapas"] < MIN_ZAPAS) or ((d["nowych"] or 0) >= DUZO_AKCJI and d["fcf"] is not None and d["fcf"] < 0))
             d["pkt_insider"], d["pkt_short"] = pkt_insider(kupno.get(s, []), d, wykresy[s]), pkt_short(d["short"])
             d["ocena"], d["pokrycie"] = ocena(d)
-            d["unicorn"] = unicorn(d, c, roczne.get(s, {}).get("lata", []), waluty, (towar.get("OBX.OL") or {}).get("m6")) if s in uni else None
+            d["unicorn"] = unicorn(d, c, roczne.get(s, {}).get("lata", []), roczne.get(s, {}).get("bilans", []), waluty) if s in uni else None
             d["stara"] = ocena_stara(d)
             d["stary_raport"] = bool(d["okres"] and d["okres"] < str(dzis - timedelta(days=STARY_RAPORT)))
             d["braki"], d["wskaznikow"] = braki(d)
@@ -1520,7 +1638,7 @@ def main():
         sr = pelna[s]["Close"].rolling(200).mean().dropna()
         srednie[s] = {str(d.date()): liczba(float(v)) for d, v in sr.items()}
     zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
-    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins,
+    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI, "top10": top10, "uni_wagi": UNI_WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "historia": {"dni": ile_dni, "od": od_dnia}, "wersja": WERSJA_OCENY, "koszt": KOSZT, "min_zapas": MIN_ZAPAS,
@@ -1528,6 +1646,7 @@ def main():
                                "oczekiwane": len(set(symbole) - {n["sym"] for n in nowe if n["typ"] == "wkrotce"}), "dni": DNI_INSIDER, "dni_emisje": DNI_EMISJE})
     print(f"Gotowe: {len(spolki)} spółek, {len(ins)} komunikatów insiderów, {len(bledy)} uwag")
     print(f"Unicorn: {sum((d['unicorn'] or {}).get('ocena') is not None for d in spolki)} spółek z oceną wzrostu, kandydaci {len(uni)}, z wynikami rocznymi {sum(s in roczne for s in uni)}")
+    print(f"Komunikaty: {len(wazne)}, skup akcji: {len(skup)}, niespójne dane Yahoo: {sum(bool(d['dane_uwaga']) for d in spolki)}, stopy: {sum(x['grupa'] == 'Stopy procentowe' for x in towary)}")
     print(f"Szwedzki rejestr: {sum(t['id'].startswith('fi-') for t in ins)} wpisów, belgijski: {sum(t['id'].startswith('be-') for t in ins)}")
     print(f"Zakupy insiderów: {sum(t['rodzaj'] == 'kupno' for t in ins)}, spółki kupowane przez kilka osób: "
           f"{sum(len(x['osoby']) > 1 for x in skupiska(ins, wykresy))}, zmiany shortów: "
