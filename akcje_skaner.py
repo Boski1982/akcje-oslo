@@ -422,6 +422,41 @@ def pilnuj_danych(nowe, stare, dzis):
     nowe["brak_od"], nowe["podejrzane"] = brak, podejrzane if podejrzane and podejrzane >= str(dzis - timedelta(days=14)) else None
 
 
+def pasuje_liczba_akcji(akcje, c, waluty):
+    """Czy liczba akcji zgadza się z zyskiem i zyskiem na akcję (±30%). Yahoo podaje zysk na akcję w walucie raportu albo w NOK. None, gdy nie da się sprawdzić."""
+    zysk, eps, fx = c.get("zysk"), c.get("eps"), waluty.get(c.get("waluta"))
+    if not zysk or not eps or abs(eps) < 0.05 or not fx:
+        return None
+    return any(abs(zysk * m / eps / akcje - 1) <= 0.3 for m in (1, fx))
+
+
+def wartosci_rynkowe(symbole, yahoo, cele, kursy, waluty, bledy):
+    """Wartość rynkowa z Yahoo, a gdy jej brakuje: kurs razy liczba akcji. Liczba akcji sprzeczna z zyskiem na akcję jest odrzucana."""
+    import yfinance as yf
+    kapy, liczone, porazki = {}, set(), 0
+    for s in symbole:
+        q, c = yahoo.get(s, {}), cele.get(s, {})
+        kapy[s] = q.get("marketCap") or c.get("kap")
+        if kapy[s] or not kursy.get(s):
+            continue
+        mozliwe = [*(c.get("akcje") or []), *([q["sharesOutstanding"]] if (q.get("sharesOutstanding") or 0) > 0 else [])]
+        if not any(pasuje_liczba_akcji(x, c, waluty) is not False for x in mozliwe) and porazki < 4:
+            try:
+                x = yf.Ticker(s + ".OL").get_shares_full(start=str(datetime.now().date() - timedelta(days=200)))
+                x = [] if x is None else [float(v) for _, v in sorted(x.dropna().items()) if v > 0]
+                mozliwe += x[-1:]
+            except Exception as ex:
+                porazki += 1
+                if porazki == 4:
+                    bledy.append(f"Yahoo (liczba akcji): {type(ex).__name__}")
+            time.sleep(PRZERWA / 2)
+        dobre = [x for x in mozliwe if pasuje_liczba_akcji(x, c, waluty) is not False]
+        if dobre:
+            kapy[s] = dobre[0] * kursy[s]
+            liczone.add(s)
+    return kapy, liczone
+
+
 def niespojne(c, kap, waluty):
     """Czy wartość spółki do sprzedaży zgadza się ze wskaźnikiem Yahoo. Yahoo często nie przelicza waluty raportu, więc oba warianty są poprawne."""
     if c.get("podejrzane"):
@@ -453,6 +488,7 @@ def fundamenty(symbole, pamiec, bledy):
             stare = pamiec.get(s, {})
             pamiec[s] = {"kiedy": str(dzis), "ile": i.get("numberOfAnalystOpinions"), "sektor": i.get("sector"),
                          "branza": i.get("industry"), "waluta": i.get("financialCurrency"),
+                         "akcje": [x for x in (liczba(i.get(k)) for k in ("impliedSharesOutstanding", "sharesOutstanding")) if x and x > 0],
                          **{k: liczba(i.get(v)) for k, v in pola.items()}}
             pilnuj_danych(pamiec[s], stare, dzis)
             porazki = 0
@@ -1548,7 +1584,9 @@ def main():
     zapisz(DANE / "fundamenty.json", cele)
     waluty = kursy_walut({c.get("waluta") for c in cele.values()} | {w for t in ins for _, w in t["kwoty"]}, bledy)
     policz_wartosci(ins, waluty)
-    uni = [s for s in hist if uni_kandydat(cele.get(s, {}), yahoo.get(s, {}).get("marketCap") or cele.get(s, {}).get("kap"), z_historii(hist[s])["obrot"], waluty)]
+    kapy, liczone = wartosci_rynkowe(hist, yahoo, cele, {s: float(h["Close"].iloc[-1]) for s, h in hist.items()}, waluty, bledy)
+    print(f"Wartość rynkowa policzona z liczby akcji: {', '.join(sorted(liczone)) or 'brak'}, nadal nieznana: {', '.join(sorted(s for s in hist if not kapy[s])) or 'brak'}", flush=True)
+    uni = [s for s in hist if uni_kandydat(cele.get(s, {}), kapy[s], z_historii(hist[s])["obrot"], waluty)]
     print(f"Wyniki roczne {len(uni)} kandydatów na szybki wzrost...", flush=True)
     roczne = wyniki_roczne(uni, wczytaj("wzrost.json", {}), bledy)
     zapisz(DANE / "wzrost.json", roczne)
@@ -1575,9 +1613,9 @@ def main():
             branza = BRANZE.get(s, c.get("branza"))
             d.update({
                 "sym": s, "rytm": rytm_dywidendy(pelna[s], dzis), "nazwa": q.get("longName") or q.get("shortName") or s, "rynek": r, "isin": isin, "ask": rynek.ask(s, r, dzis),
-                "dane_uwaga": niespojne(c, q.get("marketCap") or c.get("kap"), waluty), "branza": branza, "sektor": c.get("sektor"), "kap": liczba(q.get("marketCap") or c.get("kap"), 0),
+                "dane_uwaga": niespojne(c, kapy[s], waluty), "branza": branza, "sektor": c.get("sektor"), "kap": liczba(kapy[s], 0), "kap_liczona": s in liczone,
                 "cykl": None if not branza else bool(re.search(r"marine|shipping|oil|gas", branza, re.I)),
-                **wskazniki({**c, "kap": q.get("marketCap") or c.get("kap")}, waluty, d["kurs"]), "analitycy": c.get("ile"), "srednia": c.get("srednia"),
+                **wskazniki({**c, "kap": kapy[s]}, waluty, d["kurs"]), "analitycy": c.get("ile"), "srednia": c.get("srednia"),
                 "cel_kr": c.get("cel"), "cel_min": c.get("min"), "cel_max": c.get("max"),
                 "cel": liczba((c["cel"] / d["kurs"] - 1) * 100, 1) if c.get("cel") and d["kurs"] else None,
                 "rewizja": liczba((c["cel"] / dawne_cele[s] - 1) * 100, 1) if c.get("cel") and dawne_cele.get(s) else None,

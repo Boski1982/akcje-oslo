@@ -69,6 +69,8 @@ def zapisz():
     if html.count("const SZYFR=false") != 1:
         sys.exit("BŁĄD: strona.html ma nieoczekiwaną treść")
     STRONA.mkdir(exist_ok=True)
+    if Path("ikona.png").exists():  # ikona na ekranie głównym telefonu
+        (STRONA / "ikona.png").write_bytes(Path("ikona.png").read_bytes())
 
     if not HASLO:
         for d in raport["dane"]["spolki"]:  # publiczna strona nigdy nie pokazuje portfela
