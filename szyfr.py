@@ -59,12 +59,20 @@ def wczytaj():
 
 
 def zapisz():
+    raport = {n: json.loads((DANE / "www" / f"{n}.json").read_text(encoding="utf-8")) for n in ("dane", "wykresy")}
+    if not HASLO:
+        for d in raport["dane"]["spolki"]:  # publiczna strona i publiczna historia nigdy nie pokazują portfela
+            d["moja"], d["udzial"] = False, None
     bufor = io.BytesIO()
     with tarfile.open(fileobj=bufor, mode="w:gz") as t:
         for p in sorted(DANE.iterdir()):
             if p.is_file() and p.suffix in (".json", ".sqlite"):
                 t.add(p, arcname=p.name)
-    raport = {n: json.loads((DANE / "www" / f"{n}.json").read_text(encoding="utf-8")) for n in ("dane", "wykresy")}
+        for n, x in raport.items():  # ostatni raport, żeby zmiana wyglądu nie wymagała skanu
+            b = json.dumps(x, ensure_ascii=False).encode("utf-8")
+            w = tarfile.TarInfo(f"www/{n}.json")
+            w.size = len(b)
+            t.addfile(w, io.BytesIO(b))
     html = Path("strona.html").read_text(encoding="utf-8")
     if html.count("const SZYFR=false") != 1:
         sys.exit("BŁĄD: strona.html ma nieoczekiwaną treść")
@@ -73,8 +81,6 @@ def zapisz():
         (STRONA / "ikona.png").write_bytes(Path("ikona.png").read_bytes())
 
     if not HASLO:
-        for d in raport["dane"]["spolki"]:  # publiczna strona nigdy nie pokazuje portfela
-            d["moja"], d["udzial"] = False, None
         for n, x in raport.items():
             (STRONA / f"{n}.json").write_text(json.dumps(x, ensure_ascii=False), encoding="utf-8")
         (STRONA / "index.html").write_text(html, encoding="utf-8")
