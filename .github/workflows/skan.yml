@@ -43,6 +43,7 @@ jobs:
           if [ "$kod" = 0 ]; then
             git fetch --depth=1 origin stan
             git show FETCH_HEAD:stan.bin > stan.bin
+            git rev-parse FETCH_HEAD > /tmp/stan.sha
           elif [ "$kod" != 2 ]; then
             echo "Nie mogę sprawdzić historii, przerywam"; exit 1
           fi
@@ -72,6 +73,19 @@ jobs:
           drzewo=$(printf '100644 blob %s\tstan.bin\n' "$blob" | git mktree)
           zapis=$(git -c user.name=skaner -c user.email=skaner@users.noreply.github.com commit-tree "$drzewo" -m "Historia skanera")
           git push --quiet --force origin "$zapis:refs/heads/stan"
+      - name: Weź nowsze kursy, jeśli właśnie doszły
+        if: steps.tryb.outputs.skan == 'nie'
+        env:
+          HASLO: ${{ secrets.HASLO }}
+          PORTFEL: ${{ secrets.PORTFEL }}
+        run: |
+          # odświeżenie kursów mogło skończyć się w trakcie, wtedy stare dane nadpisałyby nowe
+          git fetch --depth=1 origin stan
+          if [ "$(git rev-parse FETCH_HEAD)" != "$(cat /tmp/stan.sha)" ]; then
+            git show FETCH_HEAD:stan.bin > stan.bin
+            python szyfr.py wczytaj
+            python szyfr.py zapisz
+          fi
       - uses: actions/upload-pages-artifact@v5
         with:
           path: strona
