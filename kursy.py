@@ -24,6 +24,12 @@ def odswiez(raport, lista, teraz):
             continue
         d["kurs"], d["d1"], d["data"] = kurs, zmiana, dzis
         n, ostatni = n + 1, max(ostatni, czas)
+    nowe = {d["sym"]: d["kurs"] for d in raport["spolki"] if d["data"] == dzis}
+    for x in raport.get("nowe") or []:  # tabela debiutów ma własny kurs i zmianę od debiutu
+        if x.get("sym") in nowe and x.get("kurs"):
+            if x.get("zmiana") is not None:
+                x["zmiana"] = a.liczba(((1 + x["zmiana"] / 100) * nowe[x["sym"]] / x["kurs"] - 1) * 100, 2)
+            x["kurs"] = nowe[x["sym"]]
     if n >= MIN_KURSOW:
         raport["kursy"] = {"czas": datetime.fromtimestamp(ostatni, timezone.utc).isoformat(), "ile": n}
     return n
