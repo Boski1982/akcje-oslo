@@ -8,9 +8,11 @@ python szyfr.py wczytaj   wczytuje historię z poprzedniego skanu (stan.bin -> d
 python szyfr.py zapisz    tworzy strona/ (raport) i stan.bin (historia)
 """
 import gzip
+import hashlib
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -58,8 +60,18 @@ def wczytaj():
     print("Historia wczytana")
 
 
+def portfel(tekst):
+    """Sekret PORTFEL, np. "PUBLI=100, FRO=5@301,50" (liczba akcji i opcjonalnie średnia cena zakupu)."""
+    poz = [{"s": s.upper(), "r": "k", "n": float(n), "c": float(c.replace(",", ".")) if c else None, "i": "zdalny"}
+           for s, n, c in re.findall(r"([A-Za-z0-9]{1,12})\s*=\s*(\d+(?:\.\d+)?)(?:\s*@\s*(\d+(?:[.,]\d+)?))?", tekst)]
+    return {"id": hashlib.sha256(json.dumps(poz).encode()).hexdigest()[:12], "t": poz} if poz else None
+
+
 def zapisz():
     raport = {n: json.loads((DANE / "www" / f"{n}.json").read_text(encoding="utf-8")) for n in ("dane", "wykresy")}
+    raport["dane"].pop("portfel", None)
+    if HASLO and (p := portfel(os.environ.get("PORTFEL", ""))):  # portfel trafia tylko do zaszyfrowanych plików
+        raport["dane"]["portfel"] = p
     if not HASLO:
         for d in raport["dane"]["spolki"]:  # publiczna strona i publiczna historia nigdy nie pokazują portfela
             d["moja"], d["udzial"] = False, None
