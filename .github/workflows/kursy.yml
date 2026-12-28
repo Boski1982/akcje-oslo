@@ -1,0 +1,66 @@
+name: Kursy w trakcie sesji
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "5,20,35,50 7-15 * * 1-5"   # 7:05-15:50 UTC, czyli sesja w Oslo zimą i latem
+
+permissions:
+  contents: write      # zapis ostatniego raportu w gałęzi "stan"
+  pages: write
+  id-token: write
+
+concurrency:
+  group: kursy
+  cancel-in-progress: false
+
+jobs:
+  kursy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.strona.outputs.page_url }}
+    env:
+      TZ: Europe/Oslo
+      SKANER_DANE: dane
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Instalacja
+        run: pip install --quiet yfinance cryptography
+      - name: Wczytaj ostatni raport
+        id: stan
+        env:
+          HASLO: ${{ secrets.HASLO }}
+        run: |
+          git fetch --depth=1 origin stan
+          echo "sha=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+          git show FETCH_HEAD:stan.bin > stan.bin
+          python szyfr.py wczytaj
+      - name: Odśwież kursy
+        id: kursy
+        run: python kursy.py
+      - name: Przygotuj stronę
+        if: steps.kursy.outputs.zmiana == 'tak'
+        env:
+          HASLO: ${{ secrets.HASLO }}
+        run: python szyfr.py zapisz
+      - name: Zapisz raport
+        if: steps.kursy.outputs.zmiana == 'tak'
+        run: |
+          # gdy w tym czasie skończył się pełny skan, zapis jest odrzucony i nic nie nadpisuje nowszych danych
+          blob=$(git hash-object -w stan.bin)
+          drzewo=$(printf '100644 blob %s\tstan.bin\n' "$blob" | git mktree)
+          zapis=$(git -c user.name=skaner -c user.email=skaner@users.noreply.github.com commit-tree "$drzewo" -m "Kursy w trakcie sesji")
+          git push --quiet --force-with-lease=refs/heads/stan:${{ steps.stan.outputs.sha }} origin "$zapis:refs/heads/stan"
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.kursy.outputs.zmiana == 'tak'
+        with:
+          path: strona
+      - name: Opublikuj
+        if: steps.kursy.outputs.zmiana == 'tak'
+        id: strona
+        uses: actions/deploy-pages@v5
