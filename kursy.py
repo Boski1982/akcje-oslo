@@ -1,0 +1,47 @@
+# -*- coding: utf-8 -*-
+"""Szybkie odświeżenie kursów w trakcie sesji, bez pełnego skanu. Yahoo podaje Oslo z opóźnieniem ok. 15 minut.
+
+Zmienia tylko kurs, zmianę dnia i datę w ostatnim raporcie (dane/www/dane.json). Oceny, wskaźniki i historia testu zostają z pełnego skanu.
+"""
+import os
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import akcje_skaner as a
+
+OSLO, MIN_KURSOW = ZoneInfo("Europe/Oslo"), 20
+
+
+def odswiez(raport, lista, teraz):
+    """Wpisuje dzisiejsze kursy. Spółki bez transakcji dziś zostają bez zmian. Zwraca liczbę odświeżonych."""
+    dzis, n, ostatni = str(teraz.astimezone(OSLO).date()), 0, 0
+    for d in raport["spolki"]:
+        q = lista.get(d["sym"]) or {}
+        kurs, zmiana, czas = a.liczba(q.get("regularMarketPrice")), a.liczba(q.get("regularMarketChangePercent"), 2), q.get("regularMarketTime")
+        if not kurs or kurs <= 0 or zmiana is None or not czas or q.get("currency", "NOK") != "NOK":
+            continue
+        if str(datetime.fromtimestamp(czas, OSLO).date()) != dzis:
+            continue
+        d["kurs"], d["d1"], d["data"] = kurs, zmiana, dzis
+        n, ostatni = n + 1, max(ostatni, czas)
+    if n >= MIN_KURSOW:
+        raport["kursy"] = {"czas": datetime.fromtimestamp(ostatni, timezone.utc).isoformat(), "ile": n}
+    return n
+
+
+def main():
+    plik = a.WWW / "dane.json"
+    raport = a.wczytaj("www/dane.json", None)
+    n = 0
+    if raport:
+        n = odswiez(raport, a.lista_yahoo(), datetime.now(timezone.utc))
+        if n >= MIN_KURSOW:
+            a.zapisz(plik, raport)
+    print(f"Dzisiejsze kursy: {n} spółek" + ("" if n >= MIN_KURSOW else ", za mało, strona bez zmian"))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"zmiana={'tak' if n >= MIN_KURSOW else 'nie'}\n")
+
+
+if __name__ == "__main__":
+    main()
