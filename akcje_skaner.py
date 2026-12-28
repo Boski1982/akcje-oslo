@@ -189,6 +189,30 @@ def historia_kursow(symbole):
     return wynik
 
 
+def dodaj_wyplaty(raport):
+    """Dywidendy na akcję z tego roku i czterech poprzednich, według Yahoo. Tylko informacja w oknie spółki, nie zmienia oceny."""
+    import yfinance as yf
+    dzis, sp = datetime.now().date(), {d["sym"]: d for d in raport["spolki"]}
+    symbole, n = sorted(sp), 0
+    for i in range(0, len(symbole), 50):
+        partia = [s + ".OL" for s in symbole[i:i + 50]]
+        df = yf.download(partia, start=f"{dzis.year - 4}-01-01", actions=True, auto_adjust=False, group_by="ticker",
+                         progress=False, threads=4, timeout=20)
+        for t in partia:
+            if t not in df.columns.get_level_values(0):
+                continue
+            h = df[t].dropna(subset=["Close"])
+            if len(h) and "Dividends" in h:
+                w = h["Dividends"]
+                sp[t[:-3]]["wyplaty"] = {"od": str(h.index[0].date()), "l": [[str(d.date()), round(float(v), 4)] for d, v in w[w > 0].items()]}
+                n += 1
+        time.sleep(PRZERWA)
+    if n < len(symbole) / 2:
+        raise RuntimeError(f"tylko {n} spółek")
+    raport["wyplaty_dzien"] = str(dzis)
+    return n
+
+
 def rsi(zamk, n=14):
     if len(zamk) < n * 3:
         return None
@@ -1738,6 +1762,11 @@ def main():
     except Exception as ex:
         dyw_dzien = None
         bledy.append(f"NewsWeb (terminy dywidend): {type(ex).__name__}: {ex}")
+    wyplaty = {"spolki": spolki}
+    try:
+        print(f"Historia dywidend: {dodaj_wyplaty(wyplaty)} spółek", flush=True)
+    except Exception as ex:
+        bledy.append(f"Yahoo (historia dywidend): {type(ex).__name__}: {ex}")
     # udziały w portfelu: na stronę trafiają tylko procenty
     wart = {d["sym"]: moje[d["sym"]] * d["kurs"] for d in spolki if moje.get(d["sym"])}
     for d in spolki:
@@ -1769,7 +1798,7 @@ def main():
         sr = pelna[s]["Close"].rolling(200).mean().dropna()
         srednie[s] = {str(d.date()): liczba(float(v)) for d, v in sr.items()}
     zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
-    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "dyw_dzien": dyw_dzien, "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
+    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "dyw_dzien": dyw_dzien, "wyplaty_dzien": wyplaty.get("wyplaty_dzien"), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI, "top10": top10, "uni_wagi": UNI_WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "historia": {"dni": ile_dni, "od": od_dnia}, "wersja": WERSJA_OCENY, "koszt": KOSZT, "min_zapas": MIN_ZAPAS,

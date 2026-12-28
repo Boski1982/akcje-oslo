@@ -45,6 +45,11 @@ def main():
                 print(f"Terminy dywidend: {a.dodaj_dywidendy(raport, limit=300)} spółek")
             except Exception as ex:
                 print(f"Terminy dywidend się nie udały: {type(ex).__name__}: {ex}")
+        elif not raport.get("wyplaty_dzien"):  # brakuje tylko wtedy, gdy ostatni skan jej nie pobrał
+            try:
+                print(f"Historia dywidend: {a.dodaj_wyplaty(raport)} spółek")
+            except Exception as ex:
+                print(f"Historia dywidend się nie udała: {type(ex).__name__}: {ex}")
         n = odswiez(raport, a.lista_yahoo(), datetime.now(timezone.utc))
         if n >= MIN_KURSOW:
             a.zapisz(plik, raport)
