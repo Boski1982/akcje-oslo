@@ -47,6 +47,7 @@ jobs:
         if: steps.kursy.outputs.zmiana == 'tak'
         env:
           HASLO: ${{ secrets.HASLO }}
+          PORTFEL: ${{ secrets.PORTFEL }}
         run: python szyfr.py zapisz
       - name: Zapisz raport
         if: steps.kursy.outputs.zmiana == 'tak'
@@ -63,4 +64,11 @@ jobs:
       - name: Opublikuj
         if: steps.kursy.outputs.zmiana == 'tak'
         id: strona
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Poczekaj, gdy GitHub nie widzi jeszcze plików
+        if: steps.strona.outcome == 'failure'
+        run: sleep 20
+      - name: Opublikuj jeszcze raz
+        if: steps.strona.outcome == 'failure'
         uses: actions/deploy-pages@v5

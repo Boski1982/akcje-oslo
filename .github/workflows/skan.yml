@@ -63,6 +63,7 @@ jobs:
       - name: Przygotuj stronę
         env:
           HASLO: ${{ secrets.HASLO }}
+          PORTFEL: ${{ secrets.PORTFEL }}
         run: python szyfr.py zapisz
       - name: Zapisz historię
         if: steps.tryb.outputs.skan == 'tak'
@@ -76,4 +77,11 @@ jobs:
           path: strona
       - name: Opublikuj
         id: strona
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Poczekaj, gdy GitHub nie widzi jeszcze plików
+        if: steps.strona.outcome == 'failure'
+        run: sleep 20
+      - name: Opublikuj jeszcze raz
+        if: steps.strona.outcome == 'failure'
         uses: actions/deploy-pages@v5
