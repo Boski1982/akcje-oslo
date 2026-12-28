@@ -1003,22 +1003,25 @@ def terminy_dywidendy(tresc):
     return wynik
 
 
-def dywidendy():
-    """Dla każdej spółki: ostatnia dywidenda i wszystkie ogłoszone przyszłe. Przeczytane komunikaty są zapamiętane."""
-    dzis, pam, nowe, razem = datetime.now().date(), wczytaj("dywidendy.json", {}), {}, {}
+def dywidendy(limit=None):
+    """Dla każdej spółki: ostatnia dywidenda i wszystkie ogłoszone przyszłe, oraz czy przeczytano wszystko.
+    Przeczytane komunikaty są zapamiętane. Limit w sekundach: resztę, od najnowszych, dokończy następne uruchomienie."""
+    dzis, pam, lista, razem, start = datetime.now().date(), wczytaj("dywidendy.json", {}), {}, {}, time.monotonic()
     for fraza in ("key information", "nøkkelinformasjon"):
         for a, b in ((DYW_DNI, 171), (170, 0)):
             q = urllib.parse.urlencode({"category": "", "issuer": "", "fromDate": dzis - timedelta(days=a), "toDate": dzis - timedelta(days=b),
                                         "market": "", "messageTitle": fraza}, quote_via=urllib.parse.quote)
             for m in pobierz_json(f"{NEWSWEB}/v1/newsreader/list?{q}")["data"]["messages"]:
-                if m.get("test") or m.get("correctedByMessageId") or not DYW_TYTUL.search(m["title"]):
-                    continue
-                mid = str(m["messageId"])
-                if mid not in pam:
-                    pam[mid] = {"sym": m["issuerSign"].strip(), "data": m["publishedTime"][:10],
-                                "terminy": terminy_dywidendy(pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body"))}
-                    time.sleep(0.15)
-                nowe[mid] = pam[mid]
+                if not m.get("test") and not m.get("correctedByMessageId") and DYW_TYTUL.search(m["title"]):
+                    lista[str(m["messageId"])] = m
+    nowe, calosc = {k: pam[k] for k in lista if k in pam}, True
+    for mid in sorted((k for k in lista if k not in pam), key=int, reverse=True):
+        if limit and time.monotonic() - start > limit:
+            calosc = False
+            break
+        m = lista[mid]
+        nowe[mid] = {"sym": m["issuerSign"].strip(), "data": m["publishedTime"][:10],
+                     "terminy": terminy_dywidendy(pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body"))}
     zapisz(DANE / "dywidendy.json", nowe)
     for mid, x in sorted(nowe.items(), key=lambda y: (y[1]["data"], int(y[0]))):
         for w in x["terminy"]:
@@ -1027,18 +1030,18 @@ def dywidendy():
     for s, x in razem.items():
         l = sorted(x.values(), key=lambda y: y["ex"])
         wynik[s] = [y for y in l if y["ex"] < str(dzis)][-1:] + [y for y in l if y["ex"] >= str(dzis)]
-    return wynik
+    return wynik, calosc
 
 
-def dodaj_dywidendy(raport):
+def dodaj_dywidendy(raport, limit=None):
     """Wpisuje terminy do raportu. Data z komunikatu spółki ma pierwszeństwo przed datą z Yahoo."""
-    d, dzis = dywidendy(), str(datetime.now().date())
+    (d, calosc), dzis = dywidendy(limit), str(datetime.now().date())
     for s in raport["spolki"]:
         s["dywidendy"] = d.get(s["sym"], [])
         przyszle = [x["ex"] for x in s["dywidendy"] if x["ex"] >= dzis]
         if przyszle:
             s["exdyw"] = przyszle[0]
-    raport["dyw_dzien"] = dzis
+    raport["dyw_dzien"] = dzis if calosc else None
     return sum(bool(s["dywidendy"]) for s in raport["spolki"])
 
 
