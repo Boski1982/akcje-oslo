@@ -34,9 +34,10 @@ th:first-child,td:first-child{position:sticky;left:0;z-index:1;background:var(--
 nav button{padding:11px 10px}.filtry{gap:8px 12px}.filtry label:not(.chk){flex:1 1 130px}.filtry input[type=search],.filtry input[type=date],.filtry select{width:100%;min-width:0}.filtry .chk{min-height:32px}
 table{font-size:15px}th,td{padding:8px 10px}th{padding:0}th button,th span{padding:9px 10px}th:first-child,td:first-child{max-width:138px}.sp small{max-width:118px}.kt{white-space:normal}}
 [hidden]{display:none!important}#wejscie{max-width:360px;margin:14vh auto;padding:0 20px;display:grid;gap:12px}#haslo{font:inherit;padding:11px;border:1px solid var(--linia);border-radius:6px;background:var(--karta);color:var(--tekst);width:100%}#wejscie .chk{display:flex;gap:8px;align-items:center}#blad{color:var(--minus);min-height:1.5em}#wyjdz{font:inherit;font-size:14px;background:none;border:0;color:var(--akcent);text-decoration:underline;padding:0;cursor:pointer}
+#gielda b::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:var(--minus)}#gielda.otw b::before{background:var(--plus)}#gielda.czeka b::before{background:var(--cichy)}#gielda span{display:block}
 </style></head><body>
 <form id="wejscie" hidden><h1>Strona prywatna</h1><input type="text" name="username" autocomplete="username" value="raport" hidden><label for="haslo">Hasło</label><input type="password" id="haslo" autocomplete="current-password" required><label class="chk"><input type="checkbox" id="pamietaj"> Zapamiętaj na tym urządzeniu</label><button class="zamk" id="otworz">Otwórz</button><p id="blad" role="alert"></p></form>
-<header hidden><h1>Akcje Oslo</h1><p class="cichy" id="czas">Wczytuję dane…</p><details class="cichy" id="stan" hidden></details><dl class="staty" id="staty"></dl><nav role="tablist" id="nav"></nav></header>
+<header hidden><h1>Akcje Oslo</h1><p id="gielda"></p><p class="cichy" id="czas">Wczytuję dane…</p><details class="cichy" id="stan" hidden></details><dl class="staty" id="staty"></dl><nav role="tablist" id="nav"></nav></header>
 <main hidden><div id="widoki"></div><p id="opis"></p><div class="filtry" id="filtry"></div><div id="tresc"></div>
 <footer><h2>Jak powstaje ocena</h2><p id="metoda"></p><p>Wysoka ocena to powód, żeby sprawdzić spółkę, a nie sygnał kupna. „Nie wiem” oznacza brak danych. ASK jest wskazówką na podstawie rynku i kraju spółki, ostatecznie decyduje Nordnet.</p><div id="bledy"></div><p><button id="wyjdz">Zapomnij hasło na tym urządzeniu</button></p></footer></main>
 <dialog id="okno" aria-labelledby="okno-t"></dialog>
@@ -366,10 +367,28 @@ async function odszyfruj(b,k){const t=await crypto.subtle.decrypt({name:"AES-GCM
   gotowe(x)};
  $("haslo").focus()})();
 $("wyjdz").onclick=async()=>{try{await baza("readwrite",s=>s.delete("klucz"))}catch{}location.reload()};
-function pokaz(){document.title="Akcje Oslo";document.querySelector("header").hidden=document.querySelector("main").hidden=false;$("wyjdz").hidden=!SZYFR;
+// kalendarz Oslo Børs: https://www.euronext.com/en/trade/trading-hours-holidays (sprawdzony 28.12.2026, co roku dopisz nowy rok)
+const WOLNE={"2026-12-24":"Wigilia","2026-12-25":"Boże Narodzenie","2026-12-31":"sylwester","2027-01-01":"Nowy Rok","2027-03-25":"Wielki Czwartek","2027-03-26":"Wielki Piątek","2027-03-29":"Poniedziałek Wielkanocny","2027-05-06":"Wniebowstąpienie","2027-05-17":"Zielone Świątki i święto narodowe","2027-12-24":"Wigilia","2027-12-31":"sylwester"},KROTKIE={"2027-03-24":"13:10"},KAL_DO="2027-12-31";
+const plusDni=(x,n)=>new Date(Date.parse(x+"T12:00Z")+n*864e5).toISOString().slice(0,10),dzT=x=>new Date(x+"T12:00Z").getUTCDay();
+const wolne=x=>x>KAL_DO?null:WOLNE[x]||([0,6].includes(dzT(x))?"weekend":""),koniec=x=>KROTKIE[x]||"16:20";
+const dz=x=>["niedziela","poniedziałek","wtorek","środa","czwartek","piątek","sobota"][dzT(x)]+" "+x.slice(8).replace(/^0/,"")+"."+x.slice(5,7);
+function gielda(teraz=new Date()){
+ const [d,g]=teraz.toLocaleString("sv-SE",{timeZone:"Europe/Oslo"}).split(" "),h=g.slice(0,5),w=wolne(d),j=plusDni(d,1),wj=wolne(j);
+ if(w===null)return{k:"czeka",a:"Czy giełda jest dziś otwarta: nie wiem",b:"Kalendarz na ten rok trzeba dopisać."};
+ const kr=x=>KROTKIE[x]?" Krótszy dzień.":"";
+ const [k,a]=w?["",`Dziś giełda zamknięta (${w})`]:h<"09:00"?["czeka",`Dziś giełda otwarta od 9:00 do ${koniec(d)}.${kr(d)}`.replace(/\.$/,"")]:h<koniec(d)?["otw",`Giełda teraz otwarta, do ${koniec(d)}`]:["","Giełda już zamknięta na dziś"];
+ let b=wj===null?"Jutro: nie wiem.":wj?`Jutro zamknięta (${wj}).`:`Jutro otwarta${KROTKIE[j]?` krócej, do ${KROTKIE[j]}`:""}.`;
+ if(w||wj){let n=j;while(wolne(n))n=plusDni(n,1);if(wolne(n)===null)b+=" Następna sesja: nie wiem.";else if(n!=j)b+=` Następna sesja: ${dz(n)}.`}
+ // najbliższe święta w ciągu 14 dni, bez zwykłych weekendów i bez jutra
+ const s=[];for(let i=2;i<=14;i++){const x=plusDni(d,i);if(WOLNE[x])s.push(`${dz(x)} (${WOLNE[x]})`);else if(KROTKIE[x])s.push(`${dz(x)} krócej, do ${KROTKIE[x]}`)}
+ if(s.length)b+=` Wolne wkrótce: ${s.join(", ")}.`.replace("Wolne wkrótce",s.some(x=>x.includes("krócej"))?"Zmiany wkrótce":"Wolne wkrótce");
+ return{k,a,b}}
+function pokazGielde(){const x=gielda();$("gielda").className=x.k;$("gielda").innerHTML=`<b>${e(x.a)}</b><span>${e(x.b)}</span>`}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&D)pokazGielde()});
+function pokaz(){pokazGielde();setInterval(pokazGielde,30000);document.title="Akcje Oslo";document.querySelector("header").hidden=document.querySelector("main").hidden=false;$("wyjdz").hidden=!SZYFR;
  D.spolki.forEach(d=>d.kat=kateg(d));
- const a=D.spolki.filter(d=>d.swieza),wiek=(Date.now()-new Date(D.czas))/864e5;
- $("czas").textContent="Dane z "+new Date(D.czas).toLocaleString("pl-PL",{dateStyle:"long",timeStyle:"short"})+(D.tryb?`, skan ${D.tryb}`:"")+`, ${D.spolki.length} z ${D.oczekiwane} spółek. Ostatni dzień: ${a.filter(d=>d.d1>0).length} w górę, ${a.filter(d=>d.d1<0).length} w dół`+(wiek>4?". Uwaga: skan nie działa od kilku dni.":"");
+ const a=D.spolki.filter(d=>d.swieza),wiek=(Date.now()-new Date(D.czas))/864e5,ses=a.map(d=>d.data).filter(Boolean).sort().at(-1);
+ $("czas").textContent="Dane z "+new Date(D.czas).toLocaleString("pl-PL",{dateStyle:"long",timeStyle:"short"})+(D.tryb?`, skan ${D.tryb}`:"")+`, ${D.spolki.length} z ${D.oczekiwane} spółek. Ostatnia sesja${ses?" "+dd(ses):""}: ${a.filter(d=>d.d1>0).length} w górę, ${a.filter(d=>d.d1<0).length} w dół`+(wiek>4?". Uwaga: skan nie działa od kilku dni.":"");
  const np=a.filter(d=>d.niepelne&&d.plynna);$("stan").hidden=!np.length;$("stan").innerHTML=`<summary>Niepełne dane: ${np.length} z ${a.filter(d=>d.plynna).length} płynnych spółek</summary><p>${np.map(d=>`<button class="sp" data-o="${e(d.sym)}">${e(d.sym)}</button>`).join(" ")}</p>`;
  $("staty").innerHTML="";
  $("metoda").textContent=`Wagi: ${Object.entries(D.wagi).map(([k,w])=>CZ[k].toLowerCase()+" "+w).join(", ")}. Jakość to ROE, dług i to, ile zysku jest w gotówce. Wycena to P/E, EV/EBITDA i wolna gotówka. Brakujący wskaźnik liczy się neutralnie. Banki mają własną skalę ROE i P/E. Sygnały niepewnego zysku to P/E poniżej 5, zysk słabo pokryty gotówką i zysk nieuzasadniony przez EBITDA: jeden odejmuje 5 punktów, dwa lub więcej dają limit 60. Gdy analitycy oczekują spadku zysku o co najmniej 15%, punkty za wycenę są o połowę niższe. Świeże zakupy insiderów i krótkie pozycje zmieniają wynik najwyżej o 5 punktów. Dywidenda daje pełne punkty od 6% do 8%, wyższa coraz mniej, a bez pokrycia zero. Brak danych o całej części liczy się jako połowa punktów. Cele analityków nie wpływają na ocenę. Gdy gotówki starczy na mniej niż rok albo spółka mocno zwiększyła liczbę akcji przy ujemnej gotówce, ocena wynosi najwyżej 60. „Surowiec słabnie” to samo ostrzeżenie. Gdy do tego fundusze mocno zwiększają shorty albo insiderzy sprzedają, punkty za wycenę i dywidendę są o połowę niższe. Zysk na szczycie cyklu może zawyżać ocenę spółek z ropy i statków, dlatego jest filtr. Forum nie wpływa na ocenę.`;
