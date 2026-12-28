@@ -959,6 +959,89 @@ def emisje():
     return wynik
 
 
+# ---------- Dywidendy: ex-day i dzień wypłaty z komunikatów „Key information relating to cash dividend” ----------
+DYW_TYTUL, DYW_DNI = re.compile(r"(?=.*(?:key info|nøkkelinfo))(?=.*(?:dividend|utbytte|distribution))", re.I), 340
+DYW_EX = re.compile(r"\bex[- ]?(?:dividend )?(?:date|dato|dag)\b(?![^:]{0,25}(?:new york|nyse|nasdaq|stockholm))", re.I)
+DYW_DATA = re.compile(r"(\d{4})-(\d\d)-(\d\d)|(\d{1,2})[./](\d{1,2})[./](\d{4})|(\d{1,2})(?:st|nd|rd|th|\.)?\s+([a-z]{3})[a-z]*\.?,?\s+(\d{4})|([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})", re.I)
+DYW_KWOTA = re.compile(r"(?:dividend amount|utbyttebel[øo]p|dividend per share|utbytte per aksje|amount)[^:]{0,60}:\s*(.{0,60})", re.I)
+DYW_WYPLATA = re.compile(r"(?:payment (?:date|day)|pay date|distribution date|utbetalingsdato|betalingsdato|date of payment)(.{0,330})", re.I)
+DYW_KONIEC = re.compile(r"dividend amount|record date|date of approval|other information|last day|declared|vedtaksdato|siste dag|\bex[- ]?dat", re.I)
+DYW_WALUTA = re.compile(r"\b(NOK|USD|EUR|SEK|DKK|GBP)\b", re.I)
+MIESIACE = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "mai": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "okt": 10, "nov": 11, "dec": 12, "des": 12}
+
+
+def daty_z(t):
+    wynik = []
+    for m in DYW_DATA.finditer(t):
+        g = m.groups()
+        r, mies, d = (g[0], g[1], g[2]) if g[0] else (g[5], g[4], g[3]) if g[3] else (g[8], MIESIACE.get(g[7].lower()), g[6]) if g[6] else (g[11], MIESIACE.get(g[9].lower()), g[10])
+        try:
+            wynik.append(str(datetime(int(r), int(mies), int(d)).date()))
+        except (TypeError, ValueError):
+            continue
+    return wynik
+
+
+def terminy_dywidendy(tresc):
+    """Lista wypłat z jednego komunikatu. Przy kilku datach wypłaty liczy się ta dla akcji w VPS, czyli z Oslo."""
+    t, wynik = " ".join((tresc or "").split()), []
+    ex = list(DYW_EX.finditer(t))
+    for i, m in enumerate(ex):
+        po = t[m.end():ex[i + 1].start() if i + 1 < len(ex) else m.end() + 700]
+        d = daty_z(po[:60])
+        if not d:
+            continue
+        calosc = t[ex[i - 1].start() if i else 0:m.start()] + " " + po
+        kwota = (DYW_KWOTA.search(calosc) or [None, ""])[1]
+        ile, wal = re.search(r"\d+(?:[.,]\d+)?", kwota), DYW_WALUTA.search(kwota) or DYW_WALUTA.search((re.search(r"(?:currency|valuta)[^:]{0,5}:(.{0,8})", calosc, re.I) or [None, ""])[1])
+        w = DYW_WYPLATA.search(po)
+        czesc = DYW_KONIEC.split(w[1])[0] if w else ""
+        dw = daty_z(czesc)
+        wyplata = None if not dw else dw[-1] if len(dw) > 1 and re.search(r"vps|oslo", czesc, re.I) else dw[0]
+        wynik.append({"ex": d[0], "wyplata": wyplata if wyplata and wyplata >= d[0] else None,
+                      "kwota": liczba(ile[0].replace(",", ".")) if ile and wal else None, "waluta": wal[1].upper() if wal else None})
+    return wynik
+
+
+def dywidendy():
+    """Dla każdej spółki: ostatnia dywidenda i wszystkie ogłoszone przyszłe. Przeczytane komunikaty są zapamiętane."""
+    dzis, pam, nowe, razem = datetime.now().date(), wczytaj("dywidendy.json", {}), {}, {}
+    for fraza in ("key information", "nøkkelinformasjon"):
+        for a, b in ((DYW_DNI, 171), (170, 0)):
+            q = urllib.parse.urlencode({"category": "", "issuer": "", "fromDate": dzis - timedelta(days=a), "toDate": dzis - timedelta(days=b),
+                                        "market": "", "messageTitle": fraza}, quote_via=urllib.parse.quote)
+            for m in pobierz_json(f"{NEWSWEB}/v1/newsreader/list?{q}")["data"]["messages"]:
+                if m.get("test") or m.get("correctedByMessageId") or not DYW_TYTUL.search(m["title"]):
+                    continue
+                mid = str(m["messageId"])
+                if mid not in pam:
+                    pam[mid] = {"sym": m["issuerSign"].strip(), "data": m["publishedTime"][:10],
+                                "terminy": terminy_dywidendy(pobierz_json(f"{NEWSWEB}/v1/newsreader/message?messageId={mid}")["data"]["message"].get("body"))}
+                    time.sleep(0.15)
+                nowe[mid] = pam[mid]
+    zapisz(DANE / "dywidendy.json", nowe)
+    for mid, x in sorted(nowe.items(), key=lambda y: (y[1]["data"], int(y[0]))):
+        for w in x["terminy"]:
+            razem.setdefault(x["sym"], {})[w["ex"]] = {**w, "id": mid}
+    wynik = {}
+    for s, x in razem.items():
+        l = sorted(x.values(), key=lambda y: y["ex"])
+        wynik[s] = [y for y in l if y["ex"] < str(dzis)][-1:] + [y for y in l if y["ex"] >= str(dzis)]
+    return wynik
+
+
+def dodaj_dywidendy(raport):
+    """Wpisuje terminy do raportu. Data z komunikatu spółki ma pierwszeństwo przed datą z Yahoo."""
+    d, dzis = dywidendy(), str(datetime.now().date())
+    for s in raport["spolki"]:
+        s["dywidendy"] = d.get(s["sym"], [])
+        przyszle = [x["ex"] for x in s["dywidendy"] if x["ex"] >= dzis]
+        if przyszle:
+            s["exdyw"] = przyszle[0]
+    raport["dyw_dzien"] = dzis
+    return sum(bool(s["dywidendy"]) for s in raport["spolki"])
+
+
 # ---------- Nowe na giełdzie ----------
 FRAZY = [("admission to trading", 365), ("first day of trading", 365), ("first trading day", 365),  # fraza w tytule, ile dni wstecz
          ("to list", 120), ("contemplated", 90), ("initial public offering", 90)]
@@ -1645,6 +1728,13 @@ def main():
             wykresy.pop(s, None)
             bledy.append(f"{s}: pominięta, błąd danych ({type(ex).__name__}: {ex})")
 
+    print("Terminy dywidend...", flush=True)
+    try:
+        print(f"Terminy dywidend: {dodaj_dywidendy({'spolki': spolki})} spółek")
+        dyw_dzien = str(dzis)
+    except Exception as ex:
+        dyw_dzien = None
+        bledy.append(f"NewsWeb (terminy dywidend): {type(ex).__name__}: {ex}")
     # udziały w portfelu: na stronę trafiają tylko procenty
     wart = {d["sym"]: moje[d["sym"]] * d["kurs"] for d in spolki if moje.get(d["sym"])}
     for d in spolki:
@@ -1676,7 +1766,7 @@ def main():
         sr = pelna[s]["Close"].rolling(200).mean().dropna()
         srednie[s] = {str(d.date()): liczba(float(v)) for d, v in sr.items()}
     zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
-    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
+    zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "dyw_dzien": dyw_dzien, "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI, "top10": top10, "uni_wagi": UNI_WAGI,
                                "min_analitykow": MIN_ANALITYKOW, "historia": {"dni": ile_dni, "od": od_dnia}, "wersja": WERSJA_OCENY, "koszt": KOSZT, "min_zapas": MIN_ZAPAS,

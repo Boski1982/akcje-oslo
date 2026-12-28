@@ -41,6 +41,11 @@ def main():
     n = 0
     if raport:
         n = odswiez(raport, a.lista_yahoo(), datetime.now(timezone.utc))
+        if raport.get("dyw_dzien") != str(datetime.now(OSLO).date()):  # raz dziennie, zwykle z pamięci
+            try:
+                print(f"Terminy dywidend: {a.dodaj_dywidendy(raport)} spółek")
+            except Exception as ex:
+                print(f"Terminy dywidend się nie udały: {type(ex).__name__}: {ex}")
         if n >= MIN_KURSOW:
             a.zapisz(plik, raport)
     print(f"Dzisiejsze kursy: {n} spółek" + ("" if n >= MIN_KURSOW else ", za mało, strona bez zmian"))
