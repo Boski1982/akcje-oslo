@@ -1,7 +1,13 @@
 name: Kursy w trakcie sesji
 
+# Harmonogram GitHub bywa opóźniony o godziny, dlatego każde uruchomienie zamawia następne.
+# Czekanie robi minutnik środowisk "przerwa-10" i "przerwa-60" (Settings, Environments, Wait timer).
 on:
   workflow_dispatch:
+    inputs:
+      przerwa:
+        description: Zostaw puste
+        default: ""
   schedule:
     - cron: "5,20,35,50 7-15 * * 1-5"   # 7:05-15:50 UTC, czyli sesja w Oslo zimą i latem
 
@@ -10,12 +16,28 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: kursy
-  cancel-in-progress: false
-
 jobs:
+  przerwa:
+    if: inputs.przerwa != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: przerwa-${{ inputs.przerwa }}
+    env:
+      TZ: Europe/Oslo
+    outputs:
+      sesja: ${{ steps.pora.outputs.sesja }}
+    steps:
+      - id: pora
+        run: |
+          t=$((10#$(date +%H%M)))
+          if [ "$(date +%u)" -le 5 ] && [ $t -ge 905 ] && [ $t -le 1700 ]; then echo "sesja=tak"; else echo "sesja=nie"; fi >> "$GITHUB_OUTPUT"
+
   kursy:
+    needs: przerwa
+    if: ${{ !cancelled() && (needs.przerwa.result == 'skipped' || needs.przerwa.outputs.sesja == 'tak') }}
+    concurrency:
+      group: kursy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -72,3 +94,29 @@ jobs:
       - name: Opublikuj jeszcze raz
         if: steps.strona.outcome == 'failure'
         uses: actions/deploy-pages@v5
+
+  nastepne:
+    needs: [przerwa, kursy]
+    if: ${{ !cancelled() && needs.przerwa.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write     # tylko zamówienie następnego uruchomienia
+    env:
+      TZ: Europe/Oslo
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      JA: ${{ github.run_id }}
+      PRZERWA: ${{ inputs.przerwa }}
+    steps:
+      - run: |
+          # bez działającego minutnika uruchomienia goniłyby się bez przerwy, więc wtedy koniec
+          wiek=$(( $(date +%s) - $(date -d "$(gh api "repos/$GH_REPO/actions/runs/$JA" --jq .created_at)" +%s) ))
+          if [ -n "$PRZERWA" ] && [ $wiek -lt 480 ]; then echo "Minutnik nie działa, koniec"; exit 1; fi
+          # zostaje tylko jeden łańcuch: gdy jest nowsze nieskończone uruchomienie, ono zamówi następne
+          nowsze=$(gh run list --workflow kursy.yml --limit 30 --json databaseId,status --jq "[.[] | select(.status != \"completed\" and .databaseId > $JA)] | length")
+          if [ "$nowsze" -gt 0 ]; then echo "Następne już czeka"; exit 0; fi
+          t=$((10#$(date +%H%M)))
+          if [ "$(date +%u)" -le 5 ] && [ $t -ge 810 ] && [ $t -le 1650 ]; then ile=10; else ile=60; fi
+          gh workflow run kursy.yml --ref main -f przerwa=$ile
+          echo "Następne za $ile minut"
