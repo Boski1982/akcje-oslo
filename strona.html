@@ -440,7 +440,9 @@ document.addEventListener("change",async ev=>{if(ev.target.id!="p-plik"||!ev.tar
 // pozycje z kursem z ostatniego odczytu; zysk tylko wtedy, gdy znana jest cena zakupu
 // zmiana dnia; akcje kupione dziś liczą się od ceny zakupu, bo wczoraj ich nie było
 const dzisP=(x,d,v)=>{if(v==null||d.d1==null)return {dzis:null};if(d.data<SESJA)return {dzis:0};const k=d.data==dzisiaj()?PORTFEL.t.filter(y=>y.s==x.s&&y.r=="k"&&y.d==d.data&&y.c!=null):[],n=Math.min(x.n,k.reduce((a,y)=>a+y.n,0)),wcz=d.kurs/(1+d.d1/100),sr=n?k.reduce((a,y)=>a+y.n*y.c+y.f,0)/k.reduce((a,y)=>a+y.n,0):0;return {dzis:(x.n-n)*(d.kurs-wcz)+n*(d.kurs-sr),swieze:n>=x.n}};
-const pozycje=cale=>cale.filter(x=>x.n>0).map(x=>{const d=D.spolki.find(y=>y.sym==x.s),v=d?x.n*d.kurs:null;return {...x,dyw1:x.dyw,d,w:v,sr:x.bez?null:x.koszt/x.n,zysk:v==null||x.bez?null:v-x.koszt,...dzisP(x,d,v),dyw:v==null||d.dyw==null||d.dyw>25?null:v*d.dyw/100}});
+// dywidenda na akcję z ostatnich 12 miesięcy: suma wypłat, a bez historii procent razy kurs
+const dyw12=d=>d.wyplaty?d.wyplaty.l.reduce((s,x)=>x[0]>plusDni(dzisiaj(),-365)?s+x[1]:s,0):d.dyw?d.dyw/100*d.kurs:0;
+const pozycje=cale=>cale.filter(x=>x.n>0).map(x=>{const d=D.spolki.find(y=>y.sym==x.s),v=d?x.n*d.kurs:null;return {...x,dyw1:x.dyw,d,w:v,sr:x.bez?null:x.koszt/x.n,zysk:v==null||x.bez?null:v-x.koszt,...dzisP(x,d,v),dyw:v==null||d.dyw==null||d.dyw>25?null:x.n*dyw12(d)}});
 // terminy dywidendy: następna ogłoszona, a gdy jej nie ma, ostatnia
 const jutroD=()=>plusDni(dzisiaj(),1),dzD=x=>x==dzisiaj()?"dziś":x==jutroD()?`jutro (${dd(x)})`:dd(x),kwD=(x,n=1)=>x.kwota==null?"":nf(x.kwota*n,n>1?0:2)+"\u00a0"+x.waluta;
 const nastD=d=>(d?.dywidendy||[]).find(x=>x.ex>=dzisiaj()),czekaD=d=>(d?.dywidendy||[]).find(x=>x.ex<dzisiaj()&&x.wyplata>=dzisiaj());
@@ -497,8 +499,8 @@ function oknoU(d){
 const JAKC={"miesięczna":"Co miesiąc","kwartalna":"Co kwartał","półroczna":"Co pół roku",roczna:"Raz w roku",nieregularna:"Nieregularnie","jedna wypłata":"Jedna wypłata",wstrzymana:"Wstrzymana","nie płaci":"Nie płaci"};
 // dywidenda od razu pod nazwą spółki: ile rocznie, jak często, kiedy następna i ile było
 function dywO(d){
- const kw=x=>nf(x,x<1&&Math.round(x*1000)%10?3:2)+"\u00a0kr",h=d.wyplaty?.l,rok=dzisiaj().slice(0,4),r0=plusDni(dzisiaj(),-365),r12=(h||[]).filter(x=>x[0]>r0),t=d.rytm,a=nastD(d),b=czekaD(d),
-  suma=h?r12.reduce((s,x)=>s+x[1],0):d.dyw?d.dyw/100*d.kurs:0,poz=(policzP(PORTFEL.t)||[]).find(x=>x.s==d.sym&&x.n>0),k=[];
+ const kw=x=>nf(x,x<1&&Math.round(x*1000)%10?3:2)+"\u00a0kr",h=d.wyplaty?.l,rok=dzisiaj().slice(0,4),t=d.rytm,a=nastD(d),b=czekaD(d),
+  suma=dyw12(d),poz=(policzP(PORTFEL.t)||[]).find(x=>x.s==d.sym&&x.n>0),k=[];
  if(!suma&&!a&&!b&&!h?.length)return `<p class="dywO"><b>Dywidenda:</b> ${d.dyw==null&&!t?"nie wiem":"spółka nie płaci"}</p>`;
  k.push(["Rocznie na akcję",suma?`${h?"":"ok. "}${kw(suma)} <small>${pr(d.dyw)} kursu</small>`:`0 kr <small>w ostatnich 12 mies.</small>`]);
  if(t)k.push(["Jak często",(JAKC[t.rodzaj]||e(t.rodzaj))+` <small>${t.rodzaj=="jedna wypłata"?"w ostatnich 2 latach":`${t.ile}× w 12 mies.`}</small>`]);
