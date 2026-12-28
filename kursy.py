@@ -31,7 +31,7 @@ def odswiez(raport, lista, teraz):
                 x["zmiana"] = a.liczba(((1 + x["zmiana"] / 100) * nowe[x["sym"]] / x["kurs"] - 1) * 100, 2)
             x["kurs"] = nowe[x["sym"]]
     if n >= MIN_KURSOW:
-        raport["kursy"] = {"czas": datetime.fromtimestamp(ostatni, timezone.utc).isoformat(), "ile": n}
+        raport["kursy"] = {"czas": datetime.fromtimestamp(ostatni, timezone.utc).isoformat(), "ile": n, "pobrano": teraz.isoformat()}
     return n
 
 

@@ -451,9 +451,11 @@ function liniaD(d,n){
  if(!l.length)l.push(o?`Następnej dywidendy nie ogłoszono. Ostatnia: ex-day ${dd(o.ex)}${o.wyplata?`, wypłata ${dd(o.wyplata)}`:""}`:d?.exdyw?`Ex-day ${dzD(d.exdyw)} według Yahoo`:"Dywidenda: brak ogłoszonych terminów");
  return l.join("<br>")}
 // godzina ostatniego kursu; to nie jest live, więc strona mówi to wprost
+const godz=x=>{const t=new Date(x),dz=t.toLocaleDateString("sv-SE",{timeZone:"Europe/Oslo"});return (dz==dzisiaj()?"":dd(dz)+", ")+t.toLocaleTimeString("pl-PL",{timeZone:"Europe/Oslo",hour:"2-digit",minute:"2-digit"})};
 function odczytK(){
+ if(D.kursy?.pobrano)return `<p class="odczyt">Odświeżono: <b>${godz(D.kursy.pobrano)}</b> · kursy z giełdy z <b>${godz(D.kursy.czas)}</b><span class="cichy"> · Yahoo opóźnia o ok. 15 minut</span></p>`;
  const k=D.kursy?.czas,t=new Date(k||D.czas),dz=t.toLocaleDateString("sv-SE",{timeZone:"Europe/Oslo"}),g=t.toLocaleTimeString("pl-PL",{timeZone:"Europe/Oslo",hour:"2-digit",minute:"2-digit"});
- return `<p class="odczyt">Ostatni odczyt z giełdy: <b>${dz==dzisiaj()?"dziś":dd(dz)}, ${g}</b><span class="cichy"> · nie live, Yahoo podaje kursy z opóźnieniem</span></p>`}
+ return `<p class="odczyt">Ostatni odczyt z giełdy: <b>${dz==dzisiaj()?"dziś":dd(dz)}, ${g}</b><span class="cichy"> · nie live, Yahoo opóźnia o ok. 15 minut</span></p>`}
 function mojeA(){
  const cale=policzP(PORTFEL.t)||[],w=pozycje(cale).sort((a,b)=>(b.w||0)-(a.w||0));if(!w.length)return"";const kk=v=>nf(Math.abs(v)<.5?0:v,0)+"\u00a0kr",zn=v=>`<span class="${v>.5?"plus":v<-.5?"minus":""}">${v>.5?"+":""}${kk(v)}</span>`,s=k=>w.reduce((a,x)=>a+(x[k]||0),0),r=s("w"),dz=s("dzis"),z=w.filter(x=>x.zysk!=null);
  return `<h2>Moje akcje</h2><p class="mojeS"><b>${kk(r)}</b> · dziś ${zn(dz)} <small>${r-dz?zm(dz/(r-dz)*100):""}</small>${z.length?`<br>Wynik obecnych akcji${z.length<w.length?` (${z.length} z ${w.length} spółek)`:""}: ${zn(kursWynik(w))}`:""}${cale.some(x=>x.n<=0&&x.zreal)?`<br>Cały wynik: ${zn(calyWynik(cale,w))}`:""}</p>${odczytK()}<ul class="mojeA">${w.map(x=>`<li><button data-o="${e(x.s)}"><span><b>${e(x.s)}</b> <small>${e(x.d?.nazwa||"nie ma w skanerze")}</small></span><span class="mojeK">${x.d?kr(x.d.kurs):"nie wiem"} ${x.d?.d1==null?"":zm(x.d.data<SESJA?0:x.d.d1)}</span><small>${nf(x.n,x.n%1?2:0)} akcji · ${x.w==null?"nie wiem":kk(x.w)}</small><small>${x.swieze?"od zakupu dziś":"dziś"} ${x.dzis==null?"nie wiem":zn(x.dzis)}${x.zysk==null||x.swieze?"":` · zysk ${zn(x.zysk)}`}</small><small class="mojeD">${liniaD(x.d,x.n)}</small></button></li>`).join("")}</ul>`}
@@ -574,14 +576,14 @@ document.addEventListener("click",async ev=>{const b=ev.target.closest("[data-ko
 function pokaz(){pokazGielde();setInterval(pokazGielde,30000);tasma();document.title="Akcje Oslo";document.querySelector("header").hidden=document.querySelector("main").hidden=false;$("wyjdz").hidden=!SZYFR;
  naglowek();
  $("nav").innerHTML=Object.entries(NAV).filter(([k])=>(k!="moje"||D.spolki.some(d=>d.moja))&&(k!="surowce"||D.surowce?.length)).map(([k,z])=>`<button role="tab" data-k="${k}">${z}</button>`).join("");const h=location.hash.slice(1);idz(GR.includes(h)||GI.includes(h)||Z[h]&&document.querySelector(`[data-k=${h}]`)?h:"nowosci")}
-// otwarta strona sama pobiera nowsze kursy co 5 minut, ale nie przerywa pisania ani czytania okna spółki
+// otwarta strona sama pobiera nowsze kursy, sprawdza co minutę, ale nie przerywa pisania ani czytania okna spółki
 let KLUCZ=null,znacznik=null,SESJA="";
 async function odswiez(){
  if(document.hidden||ciag||$("okno").open||["p-s","p-n","p-k","p-f"].some(i=>$(i)?.value)||/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName||"")&&document.activeElement.type!="checkbox")return;
  try{const r=await fetch(SZYFR?"dane.bin":"dane.json",{cache:"no-cache"}),z=r.headers.get("etag")||r.headers.get("last-modified");if(!r.ok||z&&z==znacznik)return;
   const x=SZYFR?await odszyfruj(new Uint8Array(await r.arrayBuffer()),KLUCZ):{dane:await r.json(),wykresy:W};znacznik=z;
-  if((x.dane.kursy?.czas||x.dane.czas)==(D.kursy?.czas||D.czas)&&x.dane.czas==D.czas)return;D=x.dane;W=x.wykresy;naglowek();rysuj()}catch{}}
-setInterval(odswiez,3e5);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&D)odswiez()});
+  if((x.dane.kursy?.pobrano||x.dane.kursy?.czas||x.dane.czas)==(D.kursy?.pobrano||D.kursy?.czas||D.czas)&&x.dane.czas==D.czas)return;D=x.dane;W=x.wykresy;naglowek();rysuj()}catch{}}
+setInterval(odswiez,6e4);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&D)odswiez()});
 // portfel z zaszyfrowanych danych strony: ten sam na każdym urządzeniu. Wpisana tu cena zakupu zostaje, dopóki dane nie podadzą własnej
 function portfelZdalny(){
  const z=D.portfel;let byl;try{byl=localStorage.getItem("akcje-oslo-portfel-id")}catch{}if(!z||z.id==byl)return;
@@ -596,7 +598,7 @@ function naglowek(){
  D.spolki.forEach(d=>d.kat=kateg(d));
  const a=D.spolki.filter(d=>d.swieza),wiek=(Date.now()-new Date(D.czas))/864e5,ses=a.map(d=>d.data).filter(Boolean).sort().at(-1),dzS=a.filter(d=>d.data==ses),czasK=D.kursy&&new Date(D.kursy.czas).toLocaleTimeString("pl-PL",{timeZone:"Europe/Oslo",hour:"2-digit",minute:"2-digit"});
  SESJA=ses||"";const kiedy=new Date(D.czas).toLocaleString("pl-PL",{timeZone:"Europe/Oslo",day:"numeric",month:"2-digit",hour:"2-digit",minute:"2-digit"});
- $("czas").innerHTML=`<p><b>Sesja ${ses?dd(ses):"nie wiem"}:</b> <span class="plus">▲ ${dzS.filter(d=>d.d1>0).length} w górę</span> / <span class="minus">▼ ${dzS.filter(d=>d.d1<0).length} w dół</span></p><p class="cichy">${czasK?`kursy z ${czasK} (${D.kursy.ile} spółek) · oceny z ${kiedy}`:`${a.length}/${D.oczekiwane} spółek · dane z ${kiedy}`}</p>`+(wiek>4?'<p class="minus"><b>Uwaga: skan nie działa od kilku dni.</b></p>':"");
+ $("czas").innerHTML=`<p><b>Sesja ${ses?dd(ses):"nie wiem"}:</b> <span class="plus">▲ ${dzS.filter(d=>d.d1>0).length} w górę</span> / <span class="minus">▼ ${dzS.filter(d=>d.d1<0).length} w dół</span></p><p class="cichy">${czasK?`${D.kursy.pobrano?`<b>odświeżono ${godz(D.kursy.pobrano)}</b> · kursy z ${godz(D.kursy.czas)}`:`kursy z ${czasK} (${D.kursy.ile} spółek)`} · oceny z ${kiedy}`:`${a.length}/${D.oczekiwane} spółek · dane z ${kiedy}`}</p>`+(wiek>4?'<p class="minus"><b>Uwaga: skan nie działa od kilku dni.</b></p>':"");
  // mały raport ze skanu, zwinięty na dole strony
  const pl=a.filter(d=>d.plynna),np=pl.filter(d=>d.niepelne),bo=pl.filter(d=>d.ocena==null),ile=D.bledy.length;
  $("stan").innerHTML=`<summary>Raport ze skanu ${kiedy}: ${ile?"problemy: "+ile:"bez błędów"}</summary><ul><li>Skan ${D.tryb||"zwykły"}. Kursy ma ${a.length} z ${D.oczekiwane} spółek.</li><li>Ocenę ma ${pl.length-bo.length} z ${pl.length} płynnych spółek.</li>${D.bledy.map(b=>`<li>Nie udało się: ${e(b)}</li>`).join("")}<li>Niepełne dane: ${np.length||"brak"}${np.length?". Ocena tych spółek jest mniej pewna albo jej nie ma.":""}</li></ul>${np.length?`<ul>${np.map(d=>`<li><button class="sp" data-o="${e(d.sym)}">${e(d.sym)}</button> brakuje: ${e(d.braki.join(", "))}${d.ocena==null?" (bez oceny)":""}</li>`).join("")}</ul>`:""}<p class="cichy">Skan rusza sam od poniedziałku do piątku około ${new Date(new Date().toISOString().slice(0,10)+"T17:17Z").toLocaleTimeString("pl-PL",{timeZone:"Europe/Oslo",hour:"2-digit",minute:"2-digit"})}. GitHub czasem uruchamia go kilka godzin później.</p>`;
