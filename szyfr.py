@@ -61,7 +61,16 @@ def wczytaj():
 
 
 def portfel(tekst):
-    """Sekret PORTFEL, np. "PUBLI=100, FRO=5@301,50" (liczba akcji i opcjonalnie średnia cena zakupu)."""
+    """Sekret PORTFEL: krótko, np. "PUBLI=100, FRO=5@301,50" (liczba akcji i opcjonalnie średnia cena zakupu),
+    albo pełna historia {"g": gotówka, "t": [[data, symbol, rodzaj k/s/d/o, liczba, kwota za sztukę], ...]}."""
+    if tekst.lstrip().startswith("{"):
+        try:
+            x = json.loads(tekst)
+            t = [{"s": str(s).upper(), "r": r, "n": float(n), "c": float(c), "d": d, "i": "zdalny"} for d, s, r, n, c in x["t"]]
+            return {"id": hashlib.sha256(json.dumps(x).encode()).hexdigest()[:12], "pelny": True, "g": float(x.get("g") or 0), "t": t}
+        except (ValueError, KeyError, TypeError):
+            print("Sekret PORTFEL ma zły format, strona będzie bez portfela")  # bez treści: dziennik jest publiczny
+            return None
     poz = [{"s": s.upper(), "r": "k", "n": float(n), "c": float(c.replace(",", ".")) if c else None, "i": "zdalny"}
            for s, n, c in re.findall(r"([A-Za-z0-9]{1,12})\s*=\s*(\d+(?:\.\d+)?)(?:\s*@\s*(\d+(?:[.,]\d+)?))?", tekst)]
     return {"id": hashlib.sha256(json.dumps(poz).encode()).hexdigest()[:12], "t": poz} if poz else None
