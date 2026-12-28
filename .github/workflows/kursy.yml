@@ -48,6 +48,8 @@ jobs:
       SKANER_DANE: dane
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main      # najnowsza wersja, a nie ta z chwili zamówienia uruchomienia
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
