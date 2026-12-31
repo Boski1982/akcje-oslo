@@ -268,7 +268,7 @@ def norges_bank(od):
     wynik = {}
     for x in w[1:]:
         if x[g["OBS_VALUE"]]:
-            wynik.setdefault(x[g["BASE_CUR"]], []).append((x[g["TIME_PERIOD"]], float(x[g["OBS_VALUE"]]) / 10 ** int(x[g["UNIT_MULT"]])))
+            wynik.setdefault(x[g["BASE_CUR"]], []).append((x[g["TIME_PERIOD"]], float(x[g["OBS_VALUE"]].replace(",", "")) / 10 ** int(x[g["UNIT_MULT"]])))
     granice = {"USD": (5, 20), "EUR": (6, 20), "SEK": (0.5, 2), "DKK": (0.8, 3), "GBP": (7, 25), "CHF": (6, 25)}
     for k, p in wynik.items():
         p.sort()
