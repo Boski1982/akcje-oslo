@@ -21,6 +21,7 @@ import urllib.robotparser
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import rynek
 
@@ -187,6 +188,27 @@ def historia_kursow(symbole):
                     wynik[t[:-3]] = d
         time.sleep(PRZERWA)
     return wynik
+
+
+def dopisz_ostatnia(hist, yahoo):
+    """Nad ranem Yahoo gubi w historii wczorajszą sesję, choć zna jej kurs w notowaniach. Wtedy ten dzień jest dopisywany. Zwraca liczbę spółek."""
+    import pandas as pd
+    n = 0
+    for s, h in hist.items():
+        q = yahoo.get(s) or {}
+        kurs, czas = liczba(q.get("regularMarketPrice"), 6), q.get("regularMarketTime")
+        if not kurs or kurs <= 0 or not czas or q.get("currency", "NOK") != "NOK":
+            continue
+        dzien = datetime.fromtimestamp(czas, ZoneInfo("Europe/Oslo")).date()
+        if not 0 < (dzien - h.index[-1].date()).days <= 7:
+            continue
+        w = h.iloc[[-1]].copy()
+        w.index = pd.DatetimeIndex([pd.Timestamp(dzien, tz=h.index.tz)])
+        for k in w.columns:
+            w[k] = float(kurs) if k in ("Open", "High", "Low", "Close", "Adj Close") else float(q.get("regularMarketVolume") or 0) if k == "Volume" else 0.0
+        hist[s] = pd.concat([h, w])
+        n += 1
+    return n
 
 
 def kursy_minutowe(symbole, pelna):
@@ -1706,6 +1728,9 @@ def main():
         hist = historia_kursow(symbole)
     except Exception as ex:
         raise SystemExit(f"Nie udało się pobrać kursów z Yahoo: {ex}. Poprzedni raport zostaje bez zmian.")
+    dopisane = dopisz_ostatnia(hist, yahoo)
+    if dopisane:
+        print(f"Ostatnia sesja dopisana z notowań: {dopisane} spółek", flush=True)
     pelna, rok_temu = hist, dzis - timedelta(days=366)  # dwa lata potrzebuje tylko test rankingu
     hist = {s: x for s, x in ((s, h[[d.date() >= rok_temu for d in h.index]]) for s, h in pelna.items()) if len(x)}
     if len(hist) < 50:

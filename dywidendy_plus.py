@@ -64,6 +64,8 @@ WALUTA_POLE = re.compile(r"(?:declared|announced|deklarert|annonsert|dividend)?\
 NADZW = r"(?:extra-?ordinary|ekstraordin\w+|special(?: one-time| interim| cash)?)"
 NADZW_SLOWO = re.compile(rf"{NADZW}\s+(?:cash |interim |one-time )?(?:dividend|utbytte|distribution|utdeling|portion|component|part)", re.I)
 NADZW_KWOTA = re.compile(rf"{NADZW}[^.;:]{{0,60}}?{KWOTA.pattern}|(?:{KWOTA.pattern})\s*(?:per share\s*)?(?:\(?(?:as|in|is|av|som)?\s*(?:an?\s+)?){NADZW}\s+(?:cash )?(?:dividend|utbytte|distribution)", re.I)
+# „Ordinary cash dividend amount: 0.35 Extraordinary cash dividend amount: 0.35”: dwie części tej samej wypłaty
+DWIE = re.compile(rf"(?<!extra)(?<!extra-)\b(?:ordinary|regular|ordin[æa]rt?)\s+(?:quarterly |cash )*(?:dividend|utbytte)[^:.]{{0,20}}:\s*(?:{WAL}\s*)?{LICZBA}.{{0,60}}?{NADZW}\s+(?:cash )?(?:dividend|utbytte)[^:.]{{0,20}}:\s*(?:{WAL}\s*)?{LICZBA}", re.I)
 MILIONY = re.compile(r"\s*(?:million|mill|mn\b|billion|bn\b)", re.I)
 DATA_PO = re.compile(r"\s*(?:\.|st|nd|rd|th)?\s*(?:jan|feb|mar|apr|ma[yi]|jun|jul|aug|sep|o[ck]t|nov|de[cs])|-\d|\s*(?:%|per ?cent|prosent)", re.I)
 EX_INACZEJ = re.compile(r"\bex[^\w\s]?\s?(?:dividend|distribution|div|utbytte)\.?\s*(date|dato|day|dag)", re.I)  # różne zapisy tego samego pola
@@ -104,7 +106,11 @@ def rozbierz(tytul, tresc):
     for nr, x in enumerate(terminy):
         czesc = f"{tytul}. {odcinki[nr]}" if len(terminy) > 1 and len(odcinki) == len(terminy) else calosc
         ile = wal = None
-        if len(terminy) > 1 and x["kwota"]:  # kilka rat w jednym komunikacie, każda ma swoją kwotę
+        dwie = DWIE.search(t)
+        if dwie:
+            ile = round(float(dwie[2].replace(",", ".")) + float(dwie[4].replace(",", ".")), 6)
+            wal = waluta(dwie[1] or dwie[3])
+        elif len(terminy) > 1 and x["kwota"]:  # kilka rat w jednym komunikacie, każda ma swoją kwotę
             ile, wal = x["kwota"], x["waluta"]
         for m in KWOTA_POLE.finditer(t) if ile is None else ():
             pole = m[1]
@@ -129,7 +135,9 @@ def rozbierz(tytul, tresc):
             if wal is None and w:
                 wal = next((waluta(z) for z in re.findall(WAL, w[1], re.I)), None)
         nadz = None
-        if NADZW_SLOWO.search(czesc) or NADZW_KWOTA.search(czesc):
+        if dwie:
+            nadz = float(dwie[4].replace(",", "."))
+        elif NADZW_SLOWO.search(czesc) or NADZW_KWOTA.search(czesc):
             nadz = ile
             for m in NADZW_KWOTA.finditer(czesc):
                 kw, _ = kwota_z(m, 1)
@@ -518,6 +526,10 @@ def main():
     hist = historia([*sorted(sp), "OBX"], od)
     if len(hist) < len(sp) / 2 or "OBX" not in hist:
         raise SystemExit(f"Yahoo zwróciło tylko {len(hist)} spółek, poprzedni wynik zostaje")
+    try:
+        print(f"Ostatnia sesja dopisana z notowań: {a.dopisz_ostatnia(hist, a.lista_yahoo())} spółek")
+    except Exception as ex:
+        print(f"Uwaga: lista notowań: {type(ex).__name__}")
     # dni sesyjne: te, w których handlowano wieloma spółkami
     licznik = {}
     for s, h in hist.items():
@@ -528,7 +540,14 @@ def main():
     nieznane = [x for x in sesje if not sesja(date.fromisoformat(x))]
     if nieznane:
         print("Uwaga: sesje w dniach uznanych za wolne:", ", ".join(nieznane[-5:]))
-    o, ost, obx = {str(i.date()): float(v) for i, v in hist["OBX"]["Close"].items()}, None, []
+    indeks = hist["OBX"]["Close"]
+    try:  # pojedyncze zapytanie ma też ostatni dzień, którego nad ranem brakuje w zbiorczym
+        import yfinance as yf
+        x = yf.Ticker("OBX.OL").history(start=str(od), auto_adjust=False)["Close"].dropna()
+        indeks = x if len(x) >= len(indeks) else indeks
+    except Exception as ex:
+        print(f"Uwaga: OBX: {type(ex).__name__}")
+    o, ost, obx = {str(i.date()): float(v) for i, v in indeks.items()}, None, []
     for x in sesje:
         ost = o.get(x, ost)
         obx.append(ost)
