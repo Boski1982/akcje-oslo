@@ -60,7 +60,7 @@ LICZBA = r"(?<![\d.,])(\d+(?:[.,]\d+)?)(?![.,]?\d|[ \u00a0]\d{3}\b)"
 WAL = r"(NOK|USD|US\$|\$|US dollars?|EUR|SEK|DKK|GBP|CHF|Norwegian kroner?|norske kroner|kroner|kr\.?)"
 KWOTA = re.compile(rf"(?:{WAL}\s*{LICZBA}|{LICZBA}\s*{WAL}\b)", re.I)
 KWOTA_POLE = re.compile(r"(?:(?:dividend|distribut\w+|cash) amount(?: per share)?|distributed amount|utbyttebel[øo]p|utbytte per aksje|dividend per share|dividend|amount|bel[øo]p)"
-                        r"[^:.]{0,45}:\s*(.{0,70})", re.I)
+                        r"[^:.]{0,45}:\s*(?=(.{0,110}))", re.I)
 WALUTA_POLE = re.compile(r"(?:declared|announced|deklarert|annonsert|dividend)?\s*(?:currency|valuta)[^:]{0,12}:\s*(.{0,22})", re.I)
 NADZW = r"(?:(?:extra-?ordinary|ekstraordin\w+|special(?: one-time| interim| cash)?)(?! general| shareholder|\s+meeting| generalforsamling| repres))"
 NADZW_SLOWO = re.compile(rf"{NADZW}\s+(?:cash |interim |one-time |kontant)?(?:dividend|utbytte|distribution|utdeling|portion|component|part)", re.I)
@@ -117,7 +117,7 @@ def rozbierz(tytul, tresc):
         # kilka rat w jednym komunikacie: każda ma kwotę w swoim fragmencie
         for m in KWOTA_POLE.finditer(czesc if czesc is not calosc else t) if ile is None else ():
             pole = m[1]
-            q = next((q for q in KWOTA.finditer(pole) if not MILIONY.match(pole, q.end())), None)
+            q = next((q for q in KWOTA.finditer(pole) if q.start() < 65 and not MILIONY.match(pole, q.end())), None)
             g = re.match(rf"\W*{LICZBA}", pole)
             if q:
                 ile, wal = kwota_z(q)
@@ -131,7 +131,8 @@ def rozbierz(tytul, tresc):
             ile, wal = x["kwota"], x["waluta"]
         if ile is None:  # „dividend of NOK 1.50 per share” w zwykłym zdaniu
             for q in KWOTA.finditer(calosc):
-                if re.match(r"\s*(?:per|pr\.?)\s+(?:common |ordinary )?(?:share|aksje)", calosc[q.end():], re.I):
+                if re.match(r"\s*(?:per|pr\.?)\s+(?:common |ordinary )?(?:share|aksje)", calosc[q.end():], re.I) or \
+                        re.search(r"(?:dividend|distribution|utbytte)\s+(?:of|på)\s*$", calosc[:q.start()], re.I) and not MILIONY.match(calosc, q.end()):
                     ile, wal = kwota_z(q)
                     break
         if ile and not wal:
@@ -161,7 +162,12 @@ def rozbierz(tytul, tresc):
             y["kwota"] = round(y["kwota"] + x["kwota"], 6)
         elif not y:
             razem[x["ex"]] = x
-    return list(razem.values())
+    wynik = []
+    for x in sorted(razem.values(), key=lambda y: y["ex"]):  # spółki notowane też w Nowym Jorku mają tam dzień ex sesję później; liczy się Oslo
+        if any((date.fromisoformat(x["ex"]) - date.fromisoformat(y["ex"])).days <= 4 and x["kwota"] in (None, y["kwota"]) for y in wynik):
+            continue
+        wynik.append(x)
+    return wynik
 
 
 def lista_newsweb(frazy, dzis):
@@ -360,6 +366,11 @@ def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, usd_yaho
             n = min(r, key=lambda y: abs(kw / r[y] - 1))
             if blisko(kw, r[n]):
                 tryby.append((n, x["waluta"]))
+    # przesunięty termin: stary dzień ex, którego nie zna Yahoo ani komunikat giełdy z tego dnia, obok nowego z tą samą kwotą
+    for e in [e for e in nw if e not in uzyte and not nw[e].get("tyt") and nw[e]["kwota"]]:
+        if any(q != e and nw[q]["kwota"] == nw[e]["kwota"] and nw[q]["waluta"] == nw[e]["waluta"] and abs((date.fromisoformat(q) - date.fromisoformat(e)).days) <= 20
+               and (q in uzyte or nw[q].get("tyt")) for q in nw):
+            uzyte.add(e)
     tryb, wal_obca = max(set(tryby), key=tryby.count) if tryby else (None, None)
     for d, kw, e in pary + [(None, None, e) for e in nw if e not in uzyte]:
         x, ex, uw = nw.get(e) if e else None, e or d, None
@@ -411,6 +422,8 @@ def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, usd_yaho
     wynik.sort(key=lambda y: y["ex"])
     # bez pełnego komunikatu nie wiadomo, czy wypłata była nadzwyczajna, więc mocno odstająca kwota dostaje ostrzeżenie
     for w in wynik:
+        if w["nadz"] is None and w["stopa"] and w["stopa"] > 15 and not w["uwaga"]:  # ponad 15% kursu naraz to zwrot majątku, a nie powtarzalna dywidenda
+            w["nadz"], w["przypuszczenie"] = 1.0, True
         if w["nadz"] is None and w["stopa"] and not w["ogl"]:
             inne = [y["stopa"] for y in wynik if y is not w and y["stopa"] and not y["nadz"] and not y["uwaga"]]
             if len(inne) >= 3 and w["stopa"] > 3 * statistics.median(inne) and w["stopa"] > 4:

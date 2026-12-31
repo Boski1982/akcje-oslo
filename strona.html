@@ -461,7 +461,7 @@ const ostatniaP=x=>x.zd.filter(e=>e.nok&&!e.ost&&!(e.nadz>.95)&&e.ex<=dzisiaj())
 function powodyP(d,x,t){
  const s=statP(x,PL.str),r=regStopa(d,t),l=[];
  if(PL.konto=="ask"&&["nie","od 1.01.2027"].includes(askP(d)))l.push(askP(d)=="nie"?"spółka poza ASK":"na ASK dopiero od 1.01.2027");
- if(t?.ost)l.push("niespójne dane: "+t.ost);if(PL.pokr&&bezPokr(x).length)l.push(bezPokr(x)[0]);
+ if(t?.ost)l.push("niespójne dane: "+t.ost);if(t?.nadz>.95)l.push("dywidenda nadzwyczajna, a test dotyczy tylko regularnych");if(PL.pokr&&bezPokr(x).length)l.push(bezPokr(x)[0]);
  if(PL.trend&&x.sr200!=null&&x.sr200<0)l.push("kurs poniżej średniej 200 dni");if(PL.obrot&&(d.obrot||0)<1e5)l.push("obrót poniżej 100 tys. kr");
  if(PL.proc&&r!=null&&r<1&&!(t.nadz>.95))l.push("dywidenda poniżej 1%");if(s.n>=DP.min&&s.obx<0)l.push(`strategia ${PL.str} była słabsza od OBX`);
  return l}
