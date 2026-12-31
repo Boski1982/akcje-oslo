@@ -79,6 +79,8 @@ def portfel(tekst):
 def zapisz():
     raport = {n: json.loads((DANE / "www" / f"{n}.json").read_text(encoding="utf-8")) for n in ("dane", "wykresy")}
     raport["dane"].pop("portfel", None)
+    osobny = DANE / "www" / "dywidendy.json"  # Dywidendy+: duży plik, który telefon pobiera dopiero po otwarciu tej zakładki
+    osobny = osobny.read_bytes() if osobny.exists() else None
     if HASLO and (p := portfel(os.environ.get("PORTFEL", ""))):  # portfel trafia tylko do zaszyfrowanych plików
         raport["dane"]["portfel"] = p
     if not HASLO:
@@ -94,6 +96,10 @@ def zapisz():
             w = tarfile.TarInfo(f"www/{n}.json")
             w.size = len(b)
             t.addfile(w, io.BytesIO(b))
+        if osobny:
+            w = tarfile.TarInfo("www/dywidendy.json")
+            w.size = len(osobny)
+            t.addfile(w, io.BytesIO(osobny))
     html = Path("strona.html").read_text(encoding="utf-8")
     if html.count("const SZYFR=false") != 1:
         sys.exit("BŁĄD: strona.html ma nieoczekiwaną treść")
@@ -104,6 +110,8 @@ def zapisz():
     if not HASLO:
         for n, x in raport.items():
             (STRONA / f"{n}.json").write_text(json.dumps(x, ensure_ascii=False), encoding="utf-8")
+        if osobny:
+            (STRONA / "dywidendy.json").write_bytes(osobny)
         (STRONA / "index.html").write_text(html, encoding="utf-8")
         STAN.write_bytes(JAWNY + bufor.getvalue())
         print("Strona publiczna gotowa, bez portfela")
@@ -118,6 +126,8 @@ def zapisz():
         return sol + iv + k.encrypt(iv, tresc, rodzaj)
 
     (STRONA / "dane.bin").write_bytes(zaszyfruj(gzip.compress(json.dumps(raport, ensure_ascii=False).encode("utf-8")), b"raport"))
+    if osobny:
+        (STRONA / "dywidendy.bin").write_bytes(zaszyfruj(gzip.compress(osobny), b"dywidendy"))
     (STRONA / "index.html").write_text(html.replace("const SZYFR=false", "const SZYFR=true"), encoding="utf-8")
     STAN.write_bytes(zaszyfruj(bufor.getvalue(), b"stan"))
     print("Raport i historia zaszyfrowane")
