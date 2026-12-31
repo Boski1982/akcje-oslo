@@ -1,0 +1,79 @@
+name: Dywidendy+
+
+# Ciężki test z 5 lat, osobno od skanu i od kursów. Rano przed sesją, gdy nikt inny nie zapisuje danych.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "42 3 * * 2-6"   # 3:42 UTC od wtorku do soboty, czyli po każdej sesji
+
+permissions:
+  contents: write      # zapis wyniku w gałęzi "stan"
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dywidendy
+  cancel-in-progress: false
+
+jobs:
+  dywidendy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.strona.outputs.page_url }}
+    env:
+      TZ: Europe/Oslo
+      SKANER_DANE: dane
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Instalacja
+        run: pip install --quiet yfinance cryptography
+      - name: Wczytaj ostatni raport
+        env:
+          HASLO: ${{ secrets.HASLO }}
+        run: |
+          git fetch --depth=1 origin stan
+          git show FETCH_HEAD:stan.bin > stan.bin
+          python szyfr.py wczytaj
+      - name: Policz dywidendy
+        run: python dywidendy_plus.py
+      - name: Zapisz wynik
+        env:
+          HASLO: ${{ secrets.HASLO }}
+          PORTFEL: ${{ secrets.PORTFEL }}
+        run: |
+          # liczenie trwa długo, a w tym czasie mogły dojść nowe kursy: wynik jest dopisywany do najnowszych danych
+          mkdir wynik && cp dane/www/dywidendy.json dane/dywidendy_plus.json wynik/
+          for proba in 1 2 3 4; do
+            rm -rf dane strona && git fetch --depth=1 origin stan
+            sha=$(git rev-parse FETCH_HEAD)
+            git show FETCH_HEAD:stan.bin > stan.bin
+            python szyfr.py wczytaj
+            cp wynik/dywidendy.json dane/www/ && cp wynik/dywidendy_plus.json dane/
+            python szyfr.py zapisz
+            blob=$(git hash-object -w stan.bin)
+            drzewo=$(printf '100644 blob %s\tstan.bin\n' "$blob" | git mktree)
+            zapis=$(git -c user.name=skaner -c user.email=skaner@users.noreply.github.com commit-tree "$drzewo" -m "Dywidendy+")
+            if git push --quiet --force-with-lease=refs/heads/stan:$sha origin "$zapis:refs/heads/stan"; then exit 0; fi
+            echo "Doszły nowsze dane, próbuję jeszcze raz"; sleep 5
+          done
+          exit 1
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: strona
+      - name: Opublikuj
+        id: strona
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Poczekaj, gdy GitHub nie widzi jeszcze plików
+        if: steps.strona.outcome == 'failure'
+        run: sleep 20
+      - name: Opublikuj jeszcze raz
+        if: steps.strona.outcome == 'failure'
+        uses: actions/deploy-pages@v5
