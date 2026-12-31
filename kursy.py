@@ -25,6 +25,16 @@ def odswiez(raport, lista, teraz):
         d["kurs"], d["d1"], d["data"] = kurs, zmiana, dzis
         n, ostatni = n + 1, max(ostatni, czas)
     nowe = {d["sym"]: d["kurs"] for d in raport["spolki"] if d["data"] == dzis}
+    if n >= MIN_KURSOW:  # przebieg dnia do wykresu „1 dzień”: zapisuje się tylko zmiana kursu
+        dz, g = raport.get("dzien") or {}, datetime.fromtimestamp(ostatni, OSLO).strftime("%H:%M")
+        if dz.get("d") != dzis:
+            dz = raport["dzien"] = {"d": dzis, "t": [], "k": {}}
+        if not dz["t"] or g > dz["t"][-1]:
+            dz["t"].append(g)
+            for s, kurs in nowe.items():
+                p = dz["k"].setdefault(s, [])
+                if not p or p[-1][1] != kurs:
+                    p.append([len(dz["t"]) - 1, kurs])
     for x in raport.get("nowe") or []:  # tabela debiutów ma własny kurs i zmianę od debiutu
         if x.get("sym") in nowe and x.get("kurs"):
             if x.get("zmiana") is not None:

@@ -189,6 +189,38 @@ def historia_kursow(symbole):
     return wynik
 
 
+def kursy_minutowe(symbole, pelna):
+    """Kursy z ostatnich 5 sesji do wykresu: ostatnia co pół godziny, wcześniejsze co godzinę, każda z kursem zamknięcia. Nie wpływa na ocenę."""
+    import yfinance as yf
+    czasy, wynik = set(), {}
+    for i in range(0, len(symbole), 50):
+        partia = [s + ".OL" for s in symbole[i:i + 50]]
+        df = yf.download(partia, period="5d", interval="30m", auto_adjust=False, group_by="ticker", progress=False, threads=4, timeout=20)
+        for t in partia:
+            if t not in df.columns.get_level_values(0):
+                continue
+            s, z = t[:-3], df[t]["Close"].dropna()
+            z = z[z > 0]
+            if not len(z):
+                continue
+            z.index = z.index.tz_convert("Europe/Oslo") + timedelta(minutes=30)  # kurs z końca półgodziny
+            zamk = {str(d.date()): float(v) for d, v in pelna[s]["Close"].tail(8).items()}
+            ostatni, p = str(z.index[-1].date()), {}
+            for d, v in z.items():
+                dzien = str(d.date())
+                if d.strftime("%H:%M") < "16:25" and (dzien == ostatni or d.minute == 0):
+                    p[d.strftime("%Y-%m-%d %H:%M")] = liczba(float(v))
+            for dzien in {str(d.date()) for d in z.index}:
+                if dzien in zamk and (dzien < str(datetime.now().date()) or datetime.now().hour >= 17):
+                    p[dzien + " 16:25"] = liczba(zamk[dzien])
+            wynik[s] = p
+            czasy |= set(p)
+        time.sleep(PRZERWA)
+    czasy = sorted(czasy)
+    nr = {c: i for i, c in enumerate(czasy)}
+    return {"t": czasy, "k": {s: [[nr[c], p[c]] for c in sorted(p)] for s, p in wynik.items()}}
+
+
 def dodaj_wyplaty(raport):
     """Dywidendy na akcję z tego roku i czterech poprzednich, według Yahoo. Tylko informacja w oknie spółki, nie zmienia oceny."""
     import yfinance as yf
@@ -1797,7 +1829,14 @@ def main():
     for s in {d["sym"] for d in spolki}:
         sr = pelna[s]["Close"].rolling(200).mean().dropna()
         srednie[s] = {str(d.date()): liczba(float(v)) for d, v in sr.items()}
-    zapisz(WWW / "wykresy.json", {s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()})
+    minuty = {"t": [], "k": {}}
+    try:
+        minuty = kursy_minutowe(sorted(srednie), pelna)
+    except Exception as ex:
+        bledy.append(f"Yahoo (kursy z ostatnich dni do wykresu): {type(ex).__name__}: {ex}")
+    # wykres roczny ma co drugi dzień, a krótkie zakresy (2 i 3 tygodnie) potrzebują każdej sesji
+    dni = {s: [[str(d.date()), liczba(float(v))] for d, v in pelna[s]["Close"].tail(24).items()] for s in srednie}
+    zapisz(WWW / "wykresy.json", {**{s: [[*x, srednie[s].get(x[0])] for x in w] if s in srednie else w for s, w in wykresy.items()}, "_dni": dni, "_min": minuty})
     zapisz(WWW / "dane.json", {"czas": datetime.now(timezone.utc).isoformat(), "dyw_dzien": dyw_dzien, "wyplaty_dzien": wyplaty.get("wyplaty_dzien"), "spolki": spolki, "surowce": towary, "nowe": nowe, "insiderzy": ins, "komunikaty": [x for x in wazne if x["sym"] in {d["sym"] for d in spolki}],
                                "skupiska": skupiska(ins, wykresy), "oceny": oceny, "oceny_od": oceny_od,
                                "sprawdzian": test, "bledy": bledy, "wagi": WAGI, "top10": top10, "uni_wagi": UNI_WAGI,
