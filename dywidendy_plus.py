@@ -29,7 +29,8 @@ MAKS_ODRABIANIE = 250    # po tylu sesjach spadek uznaje się za nieodrobiony
 ZGODNOSC = 0.12          # tyle mogą się różnić kwoty z NewsWeb i Yahoo (inny dzień przeliczenia waluty)
 LIMIT_CZASU = 50 * 60    # sekundy na czytanie komunikatów w jednym uruchomieniu, resztę dokończy następne
 PAMIEC = "dywidendy_plus.json"
-WALUTY = ("USD", "EUR", "SEK", "DKK", "GBP")
+WALUTY = ("USD", "EUR", "SEK", "DKK", "GBP", "CHF")
+SIOSTRY = {"ODFB": "ODF", "WWIB": "WWI"}  # akcje klasy B: komunikaty wychodzą tylko pod symbolem klasy A
 WAGI = {"jakosc": 30, "odrabianie": 25, "trend": 20, "stabilnosc": 15, "plynnosc": 10}
 
 
@@ -56,17 +57,20 @@ def sesja(d):
 KONIEC = re.compile(r"This information is (?:published|subject)|This announcement|This stock exchange|Denne (?:opplysningen|informasjonen)|Disclosure regulation|"
                     r"For (?:more|further|additional) information|For mer informasjon|Contact(?:s| person| information)?:|Kontakt", re.I)
 LICZBA = r"(?<![\d.,])(\d+(?:[.,]\d+)?)(?![.,]?\d|[ \u00a0]\d{3}\b)"
-WAL = r"(NOK|USD|US\$|\$|US dollars?|EUR|SEK|DKK|GBP|Norwegian kroner?|norske kroner|kroner|kr\.?)"
-KWOTA = re.compile(rf"{WAL}\s*{LICZBA}|{LICZBA}\s*{WAL}\b", re.I)
+WAL = r"(NOK|USD|US\$|\$|US dollars?|EUR|SEK|DKK|GBP|CHF|Norwegian kroner?|norske kroner|kroner|kr\.?)"
+KWOTA = re.compile(rf"(?:{WAL}\s*{LICZBA}|{LICZBA}\s*{WAL}\b)", re.I)
 KWOTA_POLE = re.compile(r"(?:(?:dividend|distribut\w+|cash) amount(?: per share)?|distributed amount|utbyttebel[øo]p|utbytte per aksje|dividend per share|dividend|amount|bel[øo]p)"
                         r"[^:.]{0,45}:\s*(.{0,70})", re.I)
 WALUTA_POLE = re.compile(r"(?:declared|announced|deklarert|annonsert|dividend)?\s*(?:currency|valuta)[^:]{0,12}:\s*(.{0,22})", re.I)
-NADZW = r"(?:extra-?ordinary|ekstraordin\w+|special(?: one-time| interim| cash)?)"
-NADZW_SLOWO = re.compile(rf"{NADZW}\s+(?:cash |interim |one-time )?(?:dividend|utbytte|distribution|utdeling|portion|component|part)", re.I)
-NADZW_KWOTA = re.compile(rf"{NADZW}[^.;:]{{0,60}}?{KWOTA.pattern}|(?:{KWOTA.pattern})\s*(?:per share\s*)?(?:\(?(?:as|in|is|av|som)?\s*(?:an?\s+)?){NADZW}\s+(?:cash )?(?:dividend|utbytte|distribution)", re.I)
+NADZW = r"(?:(?:extra-?ordinary|ekstraordin\w+|special(?: one-time| interim| cash)?)(?! general| shareholder|\s+meeting| generalforsamling| repres))"
+NADZW_SLOWO = re.compile(rf"{NADZW}\s+(?:cash |interim |one-time |kontant)?(?:dividend|utbytte|distribution|utdeling|portion|component|part)", re.I)
+NADZW_KWOTA = re.compile(rf"{NADZW}[^.;:]{{0,60}}?{KWOTA.pattern}|{KWOTA.pattern}[^.;:]{{0,60}}?\b(?:som|as|av|er|is|be)\s+(?:et |en |an? )?{NADZW}\s+(?:cash |kontant)?(?:dividend|utbytte|distribution)", re.I)
 # „Ordinary cash dividend amount: 0.35 Extraordinary cash dividend amount: 0.35”: dwie części tej samej wypłaty
-DWIE = re.compile(rf"(?<!extra)(?<!extra-)\b(?:ordinary|regular|ordin[æa]rt?)\s+(?:quarterly |cash )*(?:dividend|utbytte)[^:.]{{0,20}}:\s*(?:{WAL}\s*)?{LICZBA}.{{0,60}}?{NADZW}\s+(?:cash )?(?:dividend|utbytte)[^:.]{{0,20}}:\s*(?:{WAL}\s*)?{LICZBA}", re.I)
+DWIE = re.compile(rf"(?<!extra)(?<!extra-)(?<!ekstra)\b(?:ordinary|regular|ordin[æa]rt?)\s+(?:quarterly |cash |kontant)*(?:dividend|utbytte)(?:[^:.]{{0,20}}:| of| på)\s*(?:{WAL}\s*)?{LICZBA}.{{0,60}}?{NADZW}\s+(?:cash |kontant)?(?:dividend|utbytte)(?:[^:.]{{0,20}}:| of| på)\s*(?:{WAL}\s*)?{LICZBA}", re.I)
+# komunikat giełdy z samego dnia ex: „Mowi ASA: Ex-dividend NOK 2.30 today”
+TYT_EX = re.compile(r"\b(?:ex|eks)\.?[- ]?\s?(?:cash |kontant)?(?:dividend|distribution|utbytte|dividende)", re.I)
 MILIONY = re.compile(r"\s*(?:million|mill|mn\b|billion|bn\b)", re.I)
+CENTY = re.compile(r"\s*(?:cents?\b|øre\b|öre\b)", re.I)
 DATA_PO = re.compile(r"\s*(?:\.|st|nd|rd|th)?\s*(?:jan|feb|mar|apr|ma[yi]|jun|jul|aug|sep|o[ck]t|nov|de[cs])|-\d|\s*(?:%|per ?cent|prosent)", re.I)
 EX_INACZEJ = re.compile(r"\bex[^\w\s]?\s?(?:dividend|distribution|div|utbytte)\.?\s*(date|dato|day|dag)", re.I)  # różne zapisy tego samego pola
 KAPITAL = re.compile(r"paid[- ]in[- ](?:share )?capital|innbetalt (?:aksje)?kapital|contributed surplus|return of capital|repayment of (?:share )?capital|"
@@ -98,7 +102,7 @@ def rozbierz(tytul, tresc):
     t = " ".join((tresc or "").split())
     k = KONIEC.search(t, 200)
     t = t[:k.start()] if k else t
-    t = EX_INACZEJ.sub(r"ex-\1", t)
+    t = re.sub(r"\b0([.,]) (\d{2,5})\b", r"0\1\2", EX_INACZEJ.sub(r"ex-\1", t))  # „USD 0. 8282” to literówka
     calosc, wynik = tytul + ". " + t, []
     terminy = a.terminy_dywidendy(t)
     m = [y for y in a.DYW_EX.finditer(t) if a.daty_z(t[y.end():y.end() + 60])]
@@ -110,14 +114,15 @@ def rozbierz(tytul, tresc):
         if dwie:
             ile = round(float(dwie[2].replace(",", ".")) + float(dwie[4].replace(",", ".")), 6)
             wal = waluta(dwie[1] or dwie[3])
-        elif len(terminy) > 1 and x["kwota"]:  # kilka rat w jednym komunikacie, każda ma swoją kwotę
-            ile, wal = x["kwota"], x["waluta"]
-        for m in KWOTA_POLE.finditer(t) if ile is None else ():
+        # kilka rat w jednym komunikacie: każda ma kwotę w swoim fragmencie
+        for m in KWOTA_POLE.finditer(czesc if czesc is not calosc else t) if ile is None else ():
             pole = m[1]
             q = next((q for q in KWOTA.finditer(pole) if not MILIONY.match(pole, q.end())), None)
             g = re.match(rf"\W*{LICZBA}", pole)
             if q:
                 ile, wal = kwota_z(q)
+                if CENTY.match(pole, q.end()):
+                    ile = round(ile / 100, 6)
             elif g and not MILIONY.match(pole, g.end()) and not DATA_PO.match(pole, g.end()):
                 ile = float(g[1].replace(",", "."))
             if ile:
@@ -159,21 +164,43 @@ def rozbierz(tytul, tresc):
     return list(razem.values())
 
 
-def komunikaty(dzis):
-    """{symbol: {dzień ex: wypłata}} z 5 lat. Treść przeczytanych komunikatów jest w pamięci, więc każdy czyta się tylko raz."""
-    pam, lista, start = a.wczytaj(PAMIEC, {}), {}, time.monotonic()
-    d = date(dzis.year - LAT, dzis.month, 1) - timedelta(days=60)
+def lista_newsweb(frazy, dzis):
+    """Wszystkie komunikaty z ostatnich 5 lat, które mają jedną z fraz w tytule."""
+    lista, d = {}, date(dzis.year - LAT, dzis.month, 1) - timedelta(days=60)
     while d <= dzis:
         k = min(d + timedelta(days=150), dzis)
-        for fraza in ("key information", "nøkkelinformasjon"):
+        for fraza in frazy:
             q = urllib.parse.urlencode({"category": "", "issuer": "", "fromDate": d, "toDate": k, "market": "", "messageTitle": fraza}, quote_via=urllib.parse.quote)
             x = a.pobierz_json(f"{a.NEWSWEB}/v1/newsreader/list?{q}")["data"]
             if x.get("overflow"):
-                print(f"Uwaga: lista komunikatów {d}–{k} jest niepełna")
+                print(f"Uwaga: lista komunikatów „{fraza}” {d}–{k} jest niepełna")
             for m in x["messages"]:
-                if not m.get("test") and not m.get("correctedByMessageId") and a.DYW_TYTUL.search(m["title"]):
+                if not m.get("test") and not m.get("correctedByMessageId"):
                     lista[str(m["messageId"])] = m
         d = k + timedelta(days=1)
+    return lista
+
+
+def z_tytulow(lista):
+    """({symbol: {dzień ex: (kwota, waluta, id)}}, {symbol: [(dzień, kwota nadzwyczajna albo None, waluta)]}) z samych tytułów."""
+    dni, nadz = {}, {}
+    for i, m in sorted(lista.items(), key=lambda y: int(y[0])):
+        s, d, tyt = m["issuerSign"].strip(), m["publishedTime"][:10], m["title"]
+        q = next((q for q in KWOTA.finditer(tyt) if not MILIONY.match(tyt, q.end())), None)
+        kw, wal = kwota_z(q) if q else (None, None)
+        if kw and q and CENTY.match(tyt, q.end()):
+            kw = round(kw / 100, 6)
+        if TYT_EX.search(tyt) and kw and wal and not UPRZYW.search(tyt):
+            dni.setdefault(s, {})[d] = (kw, wal, i)
+        elif NADZW_SLOWO.search(tyt) or NADZW_KWOTA.search(tyt):
+            nadz.setdefault(s, []).append((d, kw, wal))
+    return dni, nadz
+
+
+def komunikaty(dzis):
+    """{symbol: {dzień ex: wypłata}} z 5 lat. Treść przeczytanych komunikatów jest w pamięci, więc każdy czyta się tylko raz."""
+    pam, start = a.wczytaj(PAMIEC, {}), time.monotonic()
+    lista = {i: m for i, m in lista_newsweb(("key information", "nøkkelinformasjon"), dzis).items() if a.DYW_TYTUL.search(m["title"])}
     # ten sam komunikat po norwesku i angielsku: wystarczy angielski
     ang = {(m["issuerSign"].strip(), m["publishedTime"][:10]) for m in lista.values() if re.search("key info", m["title"], re.I)}
     potrzebne = {i: m for i, m in lista.items() if re.search("key info", m["title"], re.I) or (m["issuerSign"].strip(), m["publishedTime"][:10]) not in ang}
@@ -190,17 +217,44 @@ def komunikaty(dzis):
         k = KONIEC.search(t, 200)
         nowe[i] = [m["issuerSign"].strip(), m["publishedTime"][:10], m["title"], (t[:k.start()] if k else t)[:2600]]
     a.zapisz(a.DANE / PAMIEC, nowe)
-    wynik = {}
+    dni, nadzw = z_tytulow(lista_newsweb(("dividend", "utbytte", "distribution"), dzis))
+    czesci = {}  # zwykła i nadzwyczajna wypłata z tym samym dniem ex bywają w osobnych komunikatach
     for i, (sym, dnia, tytul, tresc) in sorted(nowe.items(), key=lambda y: (y[1][1], int(y[0]))):
         for w in rozbierz(tytul, tresc):
-            bylo = wynik.setdefault(sym, {}).get(w["ex"])
+            rodzaj = "nadz" if w["nadz"] and w["kwota"] and w["nadz"] >= w["kwota"] * 0.999 else "reg"
+            e = czesci.setdefault(sym, {}).setdefault(w["ex"], {})
+            bylo = e.get(rodzaj) or (next(iter(e.values()), None) if w["kwota"] is None else None)
             if bylo:  # późniejszy komunikat poprawia wcześniejszy, ale nie gubi tego, co tamten wiedział
-                for p in ("kwota", "waluta", "wyplata"):
+                for p in ("kwota", "waluta", "wyplata", "nadz"):
                     w[p] = w[p] if w[p] is not None else bylo[p]
-                w["nadz"] = w["nadz"] if w["nadz"] is not None else bylo["nadz"]
                 w["kapital"] = w["kapital"] or bylo["kapital"]
-            wynik[sym][w["ex"]] = {**w, "id": i, "ogl": min(dnia, bylo["ogl"]) if bylo else dnia}
-    print(f"Komunikaty o dywidendach: {len(nowe)} z {len(potrzebne)}, spółki: {len(wynik)}", flush=True)
+            e[rodzaj] = {**w, "id": i, "ogl": min(dnia, bylo["ogl"]) if bylo else dnia}
+    wynik = {}
+    for sym, x in czesci.items():
+        for ex, e in x.items():
+            r, n = e.get("reg"), e.get("nadz")
+            if r and n and r["kwota"] and n["kwota"] and r["waluta"] == n["waluta"] and abs(r["kwota"] / n["kwota"] - 1) > 0.001 and not r["nadz"]:
+                w = {**r, "kwota": round(r["kwota"] + n["kwota"], 6), "nadz": n["kwota"], "kapital": r["kapital"] or n["kapital"], "ogl": min(r["ogl"], n["ogl"])}
+            else:
+                w = n or r
+            wynik.setdefault(sym, {})[ex] = w
+    tylko_tytul = 0
+    for sym, x in dni.items():
+        for ex, (kw, wal, i) in x.items():
+            w = wynik.setdefault(sym, {}).get(ex)
+            if not w:
+                tylko_tytul += 1
+                w = wynik[sym][ex] = {"ex": ex, "wyplata": None, "kwota": kw, "waluta": wal, "nadz": None, "kapital": False, "akcje": False, "uprzyw": False, "id": i, "ogl": None, "z_tytulu": True}
+            w["tyt"] = [kw, wal]
+            if not w["kwota"] or w["waluta"] == wal:  # kwota z dnia ex to suma wszystkich części
+                if w["nadz"] and w["kwota"] and w["nadz"] >= w["kwota"] * 0.999 and kw < w["kwota"] * 1.001:
+                    w["nadz"] = kw
+                w["kwota"], w["waluta"] = kw, wal
+            if w["nadz"] is None and w.get("z_tytulu"):  # „proposes NOK 5.00 extraordinary dividend” w tytule wcześniejszego komunikatu
+                for d, k2, w2 in nadzw.get(sym, []):
+                    if 0 <= (date.fromisoformat(ex) - date.fromisoformat(d)).days <= (100 if k2 else 30) and (k2 is None or w2 == wal and k2 <= kw * 1.001):
+                        w["nadz"] = k2 or kw
+    print(f"Komunikaty o dywidendach: {len(nowe)} z {len(potrzebne)}, dni ex potwierdzone tytułem giełdy: {sum(map(len, dni.values()))}, w tym tylko tytułem: {tylko_tytul}, spółki: {len(wynik)}", flush=True)
     return wynik, {"jest": len(nowe), "razem": len(potrzebne)}
 
 
@@ -215,7 +269,7 @@ def norges_bank(od):
     for x in w[1:]:
         if x[g["OBS_VALUE"]]:
             wynik.setdefault(x[g["BASE_CUR"]], []).append((x[g["TIME_PERIOD"]], float(x[g["OBS_VALUE"]]) / 10 ** int(x[g["UNIT_MULT"]])))
-    granice = {"USD": (5, 20), "EUR": (6, 20), "SEK": (0.5, 2), "DKK": (0.8, 3), "GBP": (7, 25)}
+    granice = {"USD": (5, 20), "EUR": (6, 20), "SEK": (0.5, 2), "DKK": (0.8, 3), "GBP": (7, 25), "CHF": (6, 25)}
     for k, p in wynik.items():
         p.sort()
         if not all(granice[k][0] < v < granice[k][1] for _, v in p):
@@ -271,13 +325,28 @@ def blisko(x, y):
     return bool(x and y) and abs(x / y - 1) <= ZGODNOSC
 
 
-def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, dzis):
+def kurs_yahoo(hist, nw, nb):
+    """Yahoo przelicza dywidendy w USD na korony jednym, dzisiejszym kursem. Ten kurs widać z wypłat, których kwota w USD jest znana."""
+    x, teraz = [], nb["USD"][1][-1]
+    for s, h in hist.items():
+        if "Dividends" not in h:
+            continue
+        for i, v in h["Dividends"][h["Dividends"] > 0].items():
+            w = nw.get(s, {}).get(str(i.date()))
+            if w and w["waluta"] == "USD" and w["kwota"] and 0.96 < v / w["kwota"] / teraz < 1.04:
+                x.append(v / w["kwota"])
+    return statistics.median(x) if len(x) >= 5 else teraz
+
+
+def okragla(x, miejsca):
+    return abs(x - round(x, miejsca)) <= 0.0008 * x and round(x, miejsca) > 0
+
+
+def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, usd_yahoo):
     """Jedna lista wypłat ze źródeł. yahoo: [(dzień, kwota)], nw: {dzień ex: wypłata}. Zwraca wypłaty z kwotą w NOK i uwagą, gdy coś się nie zgadza."""
-    wynik, uzyte = [], set()
+    wynik, uzyte, pary, tryby = [], set(), [], []
     do_podzialu = lambda ex: math.prod(v for d, v in podzialy if d > ex)  # Yahoo cofa dywidendy o podziały akcji, a komunikat nie
-    znane = {x["waluta"] for x in nw.values() if x["waluta"]}
-    tryby = []  # w jakiej walucie Yahoo podaje dywidendy tej spółki, sprawdzone na wypłatach z komunikatem
-    pary = []
+    teraz = lambda w: usd_yahoo if w == "USD" else 1.0 if w == "NOK" else nb[w][1][-1] if w in nb else None
     for d, kw in yahoo:
         kand = sorted((abs((date.fromisoformat(e) - date.fromisoformat(d)).days), e) for e in nw if e not in uzyte)
         e = kand[0][1] if kand and kand[0][0] <= 4 else None
@@ -285,61 +354,64 @@ def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, dzis):
             uzyte.add(e)
         pary.append((d, kw, e))
         x = nw.get(e) if e else None
-        if x and x["kwota"] and x["waluta"] and x["waluta"] != "NOK":
-            f, k = kurs_nb(nb, x["waluta"], e), x["kwota"] / do_podzialu(e)
-            if f:
-                tryby.append("oryginał" if blisko(kw, k) else "NOK" if blisko(kw, k * f) else "?")
-    tryb = max(set(tryby), key=tryby.count) if tryby else None
+        if x and x["kwota"] and x["waluta"] not in (None, "NOK") and kurs_nb(nb, x["waluta"], e):  # w jakiej postaci Yahoo podaje obce waluty tej spółki
+            k = x["kwota"] / do_podzialu(e)
+            r = {"oryginał": k, "NOK": k * kurs_nb(nb, x["waluta"], e), "dziś": k * teraz(x["waluta"])}
+            n = min(r, key=lambda y: abs(kw / r[y] - 1))
+            if blisko(kw, r[n]):
+                tryby.append((n, x["waluta"]))
+    tryb, wal_obca = max(set(tryby), key=tryby.count) if tryby else (None, None)
     for d, kw, e in pary + [(None, None, e) for e in nw if e not in uzyte]:
         x, ex, uw = nw.get(e) if e else None, e or d, None
         if ex < od or x and x["uprzyw"] and kw is None:
             continue
         w = {"ex": ex, "wyplata": x["wyplata"] if x else None, "id": x["id"] if x else None, "ogl": x["ogl"] if x else None, "kapital": bool(x and x["kapital"]),
              "kwota": None, "waluta": None, "nok": None, "nadz": None, "zrodlo": "NewsWeb i Yahoo" if x and kw else "NewsWeb" if x else "Yahoo", "uwaga": None}
-        ny = None  # kwota z Yahoo w koronach
-        wy = (wal_y or {}).get(d) if d else None
-        if kw:
-            if wy:
-                f = kurs_nb(nb, wy, ex)
-                ny = kw * f if f else None
-            elif not x or not x["waluta"]:
-                if znane <= {"NOK"} and (znane or wal_raportu in (None, "NOK")) or tryb == "NOK":
-                    ny = kw
-                elif tryb == "oryginał":
-                    wy = max(znane - {"NOK"}, key=lambda z: sum(v["waluta"] == z for v in nw.values()))
-                    ny = kw * (kurs_nb(nb, wy, ex) or 0) or None
-                else:
-                    uw = "waluta dywidendy niepewna"
         if x and x["kwota"] and x["waluta"]:
-            k, f = x["kwota"] / do_podzialu(ex), kurs_nb(nb, x["waluta"], min(ex, str(dzis)))
+            k, f = x["kwota"] / do_podzialu(ex), kurs_nb(nb, x["waluta"], ex)
             w["kwota"], w["waluta"] = round(k, 5), x["waluta"]
+            if x["nadz"]:
+                w["nadz"] = min(1.0, x["nadz"] / x["kwota"])
             if f:
                 w["nok"] = k * f
-                if x["nadz"]:
-                    w["nadz"] = min(1.0, x["nadz"] / x["kwota"])
-            if kw and f and not (blisko(kw, k) or blisko(kw, k * f) or blisko(ny, k * f)):
-                uw = f"NewsWeb podaje {k:.4g} {x['waluta']}, a Yahoo {kw:.4g} {wy or ''}".strip()
-        elif ny:
-            w["kwota"], w["waluta"], w["nok"] = round(kw, 5), wy or "NOK", ny
-            w["nadz"] = 1.0 if x and x["nadz"] is not None else None
-        elif x and x["akcje"]:
-            uw = "wypłata w akcjach innej spółki"
-        elif not uw:
-            uw = "brak kwoty na akcję"
-        if kw and not w["kwota"]:
-            w["kwota"] = round(kw, 5)
+                tyt = x.get("tyt")
+                if tyt and tyt[1] == "NOK" and blisko(tyt[0] / do_podzialu(ex), k * f):
+                    w["nok"] = tyt[0] / do_podzialu(ex)  # giełda podała kwotę wypłaty w koronach
+                if kw and not any(blisko(kw, y) for y in (k, k * f, k * teraz(x["waluta"]))):
+                    uw = f"NewsWeb podaje {k:.4g} {x['waluta']}, a Yahoo {kw:.4g}"
+            else:
+                uw = f"brak kursu {x['waluta']}"
+        elif kw:  # tylko Yahoo: waluta z innych wypłat tej spółki, a bez nich z kształtu kwoty
+            wy, k = (wal_y or {}).get(d), kw
+            if wy and wy != "NOK":
+                k = kw if tryb == "oryginał" else kw / teraz(wy) if teraz(wy) else None
+            elif tryb in ("oryginał", "dziś"):
+                wy, k = wal_obca, kw if tryb == "oryginał" else kw / teraz(wal_obca)
+            elif okragla(kw, 3) and round(kw, 3) == round(kw, 5) or tryb == "NOK" or wal_raportu in (None, "NOK"):
+                wy = "NOK"
+            elif wal_raportu == "USD" and okragla(kw / usd_yahoo, 4):
+                wy, k = "USD", kw / usd_yahoo
+            else:
+                wy = None
+            f = kurs_nb(nb, wy, ex) if wy and k else None
+            if f:
+                w["kwota"], w["waluta"], w["nok"] = round(k, 5), wy, k * f
+                w["zrodlo"] += ", waluta przyjęta" if not (wal_y or {}).get(d) else ""
+                w["nadz"] = 1.0 if x and x["nadz"] is not None else None
+            else:
+                uw, w["kwota"] = "waluta dywidendy niepewna", round(kw, 5)
+        else:
+            uw = "wypłata w akcjach innej spółki" if x["akcje"] else "brak kwoty na akcję"
         p = kurs_przed(ex)
         w["stopa"] = 100 * w["nok"] / p if w["nok"] and p else None
         if w["stopa"] and w["stopa"] > 30 and w["zrodlo"] != "NewsWeb i Yahoo" and not uw:
             uw = "nieprawdopodobnie wysoka kwota, sprawdź komunikat"
         w["uwaga"] = uw
-        if uw:
-            w["nok_niepewne"] = True
         wynik.append(w)
     wynik.sort(key=lambda y: y["ex"])
-    # bez komunikatu nie wiadomo, czy wypłata była nadzwyczajna, więc mocno odstająca kwota dostaje ostrzeżenie
+    # bez pełnego komunikatu nie wiadomo, czy wypłata była nadzwyczajna, więc mocno odstająca kwota dostaje ostrzeżenie
     for w in wynik:
-        if w["nadz"] is None and w["zrodlo"] == "Yahoo" and w["stopa"]:
+        if w["nadz"] is None and w["stopa"] and not w["ogl"]:
             inne = [y["stopa"] for y in wynik if y is not w and y["stopa"] and not y["nadz"] and not y["uwaga"]]
             if len(inne) >= 3 and w["stopa"] > 3 * statistics.median(inne) and w["stopa"] > 4:
                 w["nadz"], w["przypuszczenie"] = 1.0, True
@@ -449,7 +521,7 @@ def lata_wyplat(zd, od, dzis):
     return {r: sum(kw(e) * (1 - (e["nadz"] or 0)) for e in reg if int(e["ex"][:4]) == r) for r in range(pierwszy, ostatni + 1) if r not in zle}
 
 
-def spolka(s, d, h, sesje, nr, obx, nw, wal_y, nb, wal_raportu, dzis):
+def spolka(d, h, sesje, obx, nw, wal_y, nb, wal_raportu, dzis, usd_yahoo):
     """Wszystko o jednej spółce albo None, gdy przez 5 lat nie zapłaciła dywidendy i żadnej nie ogłosiła."""
     od5 = str(date(dzis.year - LAT, dzis.month, min(dzis.day, 28)))
     c = {str(i.date()): float(v) for i, v in h["Close"].items()}
@@ -469,7 +541,7 @@ def spolka(s, d, h, sesje, nr, obx, nw, wal_y, nb, wal_raportu, dzis):
     nr_ex = lambda x: bisect_left(sesje, x)
     kurs_przed = lambda ex: next((z[j] for j in range(min(nr_ex(ex), len(z)) - 1, -1, -1) if z[j]), None)
     kol = lambda k: [(str(i.date()), float(v)) for i, v in h[k].items() if v and v > 0] if k in h else []
-    w = polacz(kol("Dividends"), wal_y, nw, kol("Stock Splits"), nb, wal_raportu, kurs_przed, od5, dzis)
+    w = polacz(kol("Dividends"), wal_y, nw, kol("Stock Splits"), nb, wal_raportu, kurs_przed, od5, usd_yahoo)
     if not w:
         return None
     zd, indeksy = [], [nr_ex(e["ex"]) for e in w]
@@ -521,8 +593,10 @@ def main():
     od = date(dzis.year - LAT - 1, dzis.month, 1) - timedelta(days=20)  # rok zapasu na średnią z 200 dni
     nw, stan = komunikaty(dzis)
     nb = norges_bank(od)
-    if set(WALUTY) - set(nb):
-        raise SystemExit(f"Norges Bank nie podał kursów: {set(WALUTY) - set(nb)}")
+    if set(WALUTY) - set(nb):  # wypłata w walucie bez kursu dostaje ostrzeżenie, ale bez dolara test nie ma sensu
+        print(f"Uwaga: Norges Bank nie podał kursów: {', '.join(sorted(set(WALUTY) - set(nb)))}")
+        if "USD" not in nb:
+            raise SystemExit("Brak kursu dolara, poprzedni wynik zostaje")
     hist = historia([*sorted(sp), "OBX"], od)
     if len(hist) < len(sp) / 2 or "OBX" not in hist:
         raise SystemExit(f"Yahoo zwróciło tylko {len(hist)} spółek, poprzedni wynik zostaje")
@@ -553,13 +627,14 @@ def main():
         obx.append(ost)
     platnicy = sorted(s for s in sp if s in hist and "Dividends" in hist[s] and (hist[s]["Dividends"] > 0).any())
     wal_y = waluty_yahoo(platnicy)
-    pam = a.wczytaj("fundamenty.json", {})
+    pam, usd_yahoo = a.wczytaj("fundamenty.json", {}), kurs_yahoo(hist, nw, nb)
+    print(f"Yahoo przelicza dolara po {usd_yahoo:.3f}, Norges Bank ostatnio {nb['USD'][1][-1]:.3f}")
     wynik, bledy = {}, []
     for s in sorted(sp):
         if s not in hist:
             continue
         try:
-            x = spolka(s, sp[s], hist[s], sesje, None, obx, nw.get(s, {}), wal_y.get(s), nb, (pam.get(s) or {}).get("waluta"), dzis)
+            x = spolka(sp[s], hist[s], sesje, obx, nw.get(s) or nw.get(SIOSTRY.get(s), {}), wal_y.get(s), nb, (pam.get(s) or {}).get("waluta"), dzis, usd_yahoo)
             if x:
                 wynik[s] = x
         except Exception as ex:
