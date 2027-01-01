@@ -24,6 +24,7 @@ LAT = 5
 STRATEGIE = {"A": (-5, 10), "B": (-10, 20), "C": (0, 20)}  # sesje względem dnia ex: kupno, sprzedaż (kurs zamknięcia)
 KOSZT = 0.1              # % za kupno i tyle samo za sprzedaż
 MIN_PROBA = 4            # poniżej tylu zdarzeń strona pisze „za mała próba”
+DUZA_WYPLATA = 50        # % kursu: po takiej jednorazowej wypłacie wcześniejsze dywidendy nic nie mówią o stopie od dzisiejszego kursu
 PELNA_PROBA = 8          # od tylu zdarzeń wynik testu liczy się w ocenie w pełni
 MAKS_ODRABIANIE = 250    # po tylu sesjach spadek uznaje się za nieodrobiony
 ZGODNOSC = 0.12          # tyle mogą się różnić kwoty z NewsWeb i Yahoo (inny dzień przeliczenia waluty)
@@ -348,9 +349,17 @@ def okragla(x, miejsca):
     return abs(x - round(x, miejsca)) <= 0.0008 * x and round(x, miejsca) > 0
 
 
+def bez_powtorek(nw):
+    """Komunikat z samym tytułem dostaje za dzień ex dzień publikacji. Gdy obok jest pełny komunikat z tą samą kwotą, to ta sama wypłata."""
+    dni = lambda x, y: abs((date.fromisoformat(x) - date.fromisoformat(y)).days)
+    return {e: x for e, x in nw.items() if not (x.get("z_tytulu") and any(
+        not y.get("z_tytulu") and dni(e, q) <= 7 and blisko(x["kwota"], y["kwota"]) and x["waluta"] == y["waluta"] for q, y in nw.items() if q != e))}
+
+
 def polacz(yahoo, wal_y, nw, podzialy, nb, wal_raportu, kurs_przed, od, usd_yahoo):
     """Jedna lista wypłat ze źródeł. yahoo: [(dzień, kwota)], nw: {dzień ex: wypłata}. Zwraca wypłaty z kwotą w NOK i uwagą, gdy coś się nie zgadza."""
     wynik, uzyte, pary, tryby = [], set(), [], []
+    nw = bez_powtorek(nw)
     do_podzialu = lambda ex: math.prod(v for d, v in podzialy if d > ex)  # Yahoo cofa dywidendy o podziały akcji, a komunikat nie
     teraz = lambda w: usd_yahoo if w == "USD" else 1.0 if w == "NOK" else nb[w][1][-1] if w in nb else None
     for d, kw in yahoo:
@@ -484,6 +493,35 @@ def statystyka(zd, nazwa, podatek=0.0, tylko_trend=True):
             "najgorszy": min(r), "obx": statistics.median(x for _, x in w)}
 
 
+# ---------- pokrycie ----------
+def pokrycie(d, c, wyplaty, nb, dzis):
+    """Roczna dywidenda, zysk i wolna gotówka na jedną akcję, wszystko w walucie raportu spółki, więc porównanie jest w tej samej walucie.
+    Brakująca liczba zostaje pusta: nie jest zerem i nie zastępuje jej wskaźnik wypłaty z Yahoo, bo ten bywa liczony w dwóch walutach."""
+    wal, dz = c.get("waluta"), str(dzis)
+    fx = kurs_nb(nb, wal, dz) if wal else None
+    r = {"wal": wal, "fx": a.liczba(fx), "dyw": None, "zysk": None, "fcf": None, "czesci": [], "okres": d.get("okres"), "ost": False}
+    suma = {}
+    for e in wyplaty:
+        suma[e["wal"]] = suma.get(e["wal"], 0) + e["kw"] * (1 - (e["nadz"] or 0))
+    r["czesci"] = [[a.liczba(v), w] for w, v in suma.items()]
+    if not fx:
+        return r
+    if suma and all(kurs_nb(nb, w, dz) for w in suma):
+        r["dyw"] = sum(v * kurs_nb(nb, w, dz) for w, v in suma.items()) / fx
+    akcje = d["kap"] / d["kurs"] if d.get("kap") and d.get("kurs") else None
+    if akcje:  # dokładna liczba akcji z Yahoo, jeśli zgadza się z wartością rynkową
+        akcje = min((x for x in c.get("akcje") or [] if abs(x / akcje - 1) <= 0.1), key=lambda x: abs(x / akcje - 1), default=akcje)
+    if d.get("pe_niepewne") and d.get("pe"):  # kasy oszczędnościowe: zysk na certyfikat, tak jak w rankingu
+        r["zysk"], r["ost"] = d["kurs"] / d["pe"] / fx, True
+    elif akcje and c.get("zysk") is not None:
+        r["zysk"] = c["zysk"] / akcje
+    elif wal == "NOK" and c.get("eps"):  # bez zysku całej spółki zostaje zysk na akcję; tylko w NOK, bo inaczej waluta jest niepewna
+        r["zysk"] = c["eps"]
+    if akcje and c.get("fcf") is not None and not d.get("finanse"):
+        r["fcf"] = c["fcf"] / akcje
+    return r
+
+
 # ---------- ocena ----------
 sk = a.sk
 
@@ -534,7 +572,7 @@ def lata_wyplat(zd, od, dzis):
     return {r: sum(kw(e) * (1 - (e["nadz"] or 0)) for e in reg if int(e["ex"][:4]) == r) for r in range(pierwszy, ostatni + 1) if r not in zle}
 
 
-def spolka(d, h, sesje, obx, nw, wal_y, nb, wal_raportu, dzis, usd_yahoo):
+def spolka(d, h, sesje, obx, nw, wal_y, nb, c_yahoo, dzis, usd_yahoo):
     """Wszystko o jednej spółce albo None, gdy przez 5 lat nie zapłaciła dywidendy i żadnej nie ogłosiła."""
     od5 = str(date(dzis.year - LAT, dzis.month, min(dzis.day, 28)))
     c = {str(i.date()): float(v) for i, v in h["Close"].items()}
@@ -554,7 +592,7 @@ def spolka(d, h, sesje, obx, nw, wal_y, nb, wal_raportu, dzis, usd_yahoo):
     nr_ex = lambda x: bisect_left(sesje, x)
     kurs_przed = lambda ex: next((z[j] for j in range(min(nr_ex(ex), len(z)) - 1, -1, -1) if z[j]), None)
     kol = lambda k: [(str(i.date()), float(v)) for i, v in h[k].items() if v and v > 0] if k in h else []
-    w = polacz(kol("Dividends"), wal_y, nw, kol("Stock Splits"), nb, wal_raportu, kurs_przed, od5, usd_yahoo)
+    w = polacz(kol("Dividends"), wal_y, nw, kol("Stock Splits"), nb, c_yahoo.get("waluta"), kurs_przed, od5, usd_yahoo)
     if not w:
         return None
     zd, indeksy = [], [nr_ex(e["ex"]) for e in w]
@@ -575,10 +613,13 @@ def spolka(d, h, sesje, obx, nw, wal_y, nb, wal_raportu, dzis, usd_yahoo):
     zm = lambda k: a.liczba((teraz / z[n - 1 - k] - 1) * 100, 1) if n > k and z[n - 1 - k] else None
     o50 = [v for v in z[-50:] if v]
     rok = str(dzis - timedelta(days=365))
-    reg12 = sum(e["nok"] * (1 - (e["nadz"] or 0)) for e in zd if e["nok"] and not e["ost"] and rok < e["ex"] <= str(dzis))
+    duza = max((e["ex"] for e in zd if (e["st"] or 0) > DUZA_WYPLATA and not e["ost"] and rok < e["ex"] <= str(dzis)), default=None)
+    w12 = [e for e in zd if e["nok"] and e["kw"] and not e["ost"] and max(rok, duza or "") < e["ex"] <= str(dzis) and (e["nadz"] or 0) <= 0.95]
+    reg12 = sum(e["nok"] * (1 - (e["nadz"] or 0)) for e in w12)
     stopa12 = 100 * reg12 / teraz
-    pok_z = 0.0 if d.get("strata") else 100 / d["pe"] / stopa12 if d.get("pe") and stopa12 else 100 / d["wyplata"] if d.get("wyplata") else None
-    pok_f = None if d.get("finanse") or d.get("fcf") is None or not stopa12 else max(0.0, d["fcf"] / stopa12)
+    pok = pokrycie(d, c_yahoo, w12, nb, dzis)
+    pok_z = max(0.0, pok["zysk"] / pok["dyw"]) if pok["dyw"] and pok["zysk"] is not None else None
+    pok_f = max(0.0, pok["fcf"] / pok["dyw"]) if pok["dyw"] and pok["fcf"] is not None else None
     lata = lata_wyplat(zd, sesje[0] if h.index[0].date() <= date.fromisoformat(sesje[0]) + timedelta(days=20) else str(h.index[0].date()), dzis)
     ciecia = None
     if lata and len(lata) >= 2:
@@ -590,7 +631,7 @@ def spolka(d, h, sesje, obx, nw, wal_y, nb, wal_raportu, dzis, usd_yahoo):
         rowno = sum(x > 0 for x in v) / len(v) * (1 - min(1.0, statistics.pstdev(v) / statistics.mean(v)))
     regularne = [e["st"] * (1 - (e["nadz"] or 0)) for e in zd if e["st"] and not e["ost"] and (e["nadz"] or 0) <= 0.95 and e["ex"] <= str(dzis)]
     wynik = {"zd": zd, "m": [zm(21), zm(63), zm(126), zm(252)], "sr50": a.liczba((teraz / statistics.mean(o50) - 1) * 100, 1) if len(o50) >= 45 else None,
-             "sr200": a.liczba((teraz / sr200[-1] - 1) * 100, 1) if sr200[-1] else None, "stopa12": a.liczba(stopa12, 2), "pok_z": a.liczba(pok_z, 2), "pok_f": a.liczba(pok_f, 2),
+             "sr200": a.liczba((teraz / sr200[-1] - 1) * 100, 1) if sr200[-1] else None, "stopa12": a.liczba(stopa12, 2), "duza": duza, "pok": {k: a.liczba(v) if isinstance(v, float) else v for k, v in pok.items()}, "pok_z": a.liczba(pok_z, 2), "pok_f": a.liczba(pok_f, 2),
              "ciecia": ciecia, "lata": {str(k): a.liczba(v) for k, v in lata.items()} if lata else None, "rowno": a.liczba(rowno, 3),
              "srednia": a.liczba(statistics.mean(regularne), 2) if regularne else None, "ost30": [a.liczba(v) for v in z[-45:]],
              "kroi": any(e["dni"] is None and e["trwa"] for e in zd)}
@@ -647,7 +688,7 @@ def main():
         if s not in hist:
             continue
         try:
-            x = spolka(sp[s], hist[s], sesje, obx, nw.get(s) or nw.get(SIOSTRY.get(s), {}), wal_y.get(s), nb, (pam.get(s) or {}).get("waluta"), dzis, usd_yahoo)
+            x = spolka(sp[s], hist[s], sesje, obx, nw.get(s) or nw.get(SIOSTRY.get(s), {}), wal_y.get(s), nb, pam.get(s) or {}, dzis, usd_yahoo)
             if x:
                 wynik[s] = x
         except Exception as ex:
@@ -665,6 +706,18 @@ def main():
     zd = [e for x in wynik.values() for e in x["zd"]]
     print(f"Gotowe: {len(wynik)} spółek, {len(zd)} wypłat, do statystyk {sum(e['licz'] for e in zd)}, z ostrzeżeniem {sum(bool(e['ost']) for e in zd)}, "
           f"nadzwyczajne {sum((e['nadz'] or 0) > 0.95 for e in zd)}, zwrot kapitału {sum(e['kap'] for e in zd)}, błędy {len(bledy)}")
+    pl = [(s, x, sp[s]) for s, x in wynik.items() if x["stopa12"]]
+    gr = {"oba pokrywają": [], "tylko zysk nie": [], "tylko gotówka nie": [], "żadne": [], "brak danych": []}
+    for s, x, d in pl:
+        y, g = x["pok_z"], x["pok_f"]
+        gr["brak danych" if y is None or g is None and not d.get("finanse") else "żadne" if y < 1 and (g is None or g < 1) else
+           "tylko zysk nie" if y < 1 else "tylko gotówka nie" if g is not None and g < 1 else "oba pokrywają"].append(s)
+    print("Pokrycie dywidendy:", "; ".join(f"{k} {len(v)}" for k, v in gr.items()), "| brak danych:", ", ".join(gr["brak danych"]))
+    print("Waluty raportów:", {w: sum(x["pok"]["wal"] == w for _, x, _ in pl) for w in {x["pok"]["wal"] for _, x, _ in pl}})
+    inne = [s for s, x, _ in pl if x["pok"]["zysk"] and (pam.get(s) or {}).get("eps") and x["pok"]["fx"] and
+            not any(abs(x["pok"]["zysk"] * m / pam[s]["eps"] - 1) <= 0.3 for m in (1, x["pok"]["fx"]))]
+    print("Zysk na akcję inny niż w Yahoo o ponad 30%:", ", ".join(inne) or "brak")
+    print("Duża jednorazowa wypłata w ostatnim roku:", ", ".join(f"{s} {x['duza']}" for s, x in wynik.items() if x["duza"]) or "brak")
     zr = {}
     for e in zd:
         zr[e["zr"]] = zr.get(e["zr"], 0) + 1
